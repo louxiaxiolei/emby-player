@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import '../../core/emby/emby_client.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
 import '../settings/account_controller.dart';
@@ -18,8 +20,14 @@ class _PlayerPageState extends State<PlayerPage> {
   late final VideoController _vc;
   final _recorder = RecordingService();
   Timer? _progressTimer; bool _recording = false;
+  EmbyClient? _client; // initState 就先存好 — dispose 裡不能再碰 context
 
   @override void initState() { super.initState();
+    _client = context.read<AccountController>().client;
+    // 播放頁強制橫屏 + 沉浸式全螢幕, 離開時在 dispose 還原
+    SystemChrome.setPreferredOrientations(
+      [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 起播加速: mpv 低延遲設定 — 小初始緩衝先出畫面, 背景再續填
     _player = Player(configuration: const PlayerConfiguration(bufferSize: 32 * 1024 * 1024));
     _vc = VideoController(_player);
@@ -72,24 +80,39 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
   @override void dispose() {
+    // 關鍵: dispose 裡絕對不要用 context (widget 已 deactivated, context.read 會拋例外,
+    // 例外會讓後面的 _player.dispose() 沒執行到 → 返回後還在背景播放, 只能殺 App)。
+    // 所有清理都只用 initState 存好的欄位, 並且先停播放器再做其他事。
     _progressTimer?.cancel();
-    final ctrl = context.read<AccountController>();
-    ctrl.client?.reportStopped(widget.item.id, '', _player.state.position).catchError((_) {});
+    Duration pos = Duration.zero;
+    try { pos = _player.state.position; } catch (_) {}
+    try { _player.stop(); } catch (_) {}
+    try { _player.dispose(); } catch (_) {}
+    _client?.reportStopped(widget.item.id, '', pos).catchError((_) {});
     if (_recorder.isRecording) _recorder.stopAndSaveToGallery();
-    _recorder.dispose(); _player.dispose(); super.dispose();
+    _recorder.dispose();
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
   }
   @override Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.black,
     body: Stack(children: [
       Center(child: Video(controller: _vc, controls: MaterialVideoControls)),
-      // 返回鍵: 左上角圓形半透明按鈕, 全螢幕外也能隨時退出播放頁
-      Positioned(top: 44, left: 16, child: SafeArea(child: Material(
-        color: Colors.black54, shape: const CircleBorder(),
-        child: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
-          tooltip: '返回',
-          onPressed: () => Navigator.of(context).pop())))),
+      // 返回鍵: 左上角圓形半透明按鈕 + 片名, 隨時可退出播放頁 (退出即停播, 見 dispose)
+      Positioned(top: 12, left: 12, child: SafeArea(child: Row(children: [
+        Material(color: Colors.black54, shape: const CircleBorder(),
+          child: IconButton(
+            icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
+            tooltip: '返回',
+            onPressed: () => Navigator.of(context).pop())),
+        const SizedBox(width: 10),
+        ConstrainedBox(constraints: const BoxConstraints(maxWidth: 320),
+          child: Text(widget.item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600,
+              shadows: [Shadow(color: Colors.black87, blurRadius: 6)]))),
+      ]))),
       // 錄製按鈕: 紅點 + 計時, 疊在播放器右上, 不擋主要操作
-      Positioned(top: 44, right: 16, child: SafeArea(child: Row(children: [
+      Positioned(top: 12, right: 12, child: SafeArea(child: Row(children: [
         if (_recording) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
           child: const Row(children: [Icon(Icons.circle, color: Colors.red, size: 10),

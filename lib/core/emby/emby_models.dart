@@ -16,6 +16,55 @@ class EmbyAccount {
   String get avatarUrl => '$serverUrl/Users/$userId/Images/Primary?api_key=$accessToken';
 }
 
+class EmbyPerson {
+  final String id;
+  final String name;
+  final String? role; // 飾演的角色名 (演員) 或職稱
+  final String type; // Actor, Director, Writer...
+  final String? imageTag;
+  const EmbyPerson({required this.id, required this.name, this.role,
+    required this.type, this.imageTag});
+  factory EmbyPerson.fromJson(Map<String, dynamic> j) => EmbyPerson(
+    id: j['Id'] ?? '', name: j['Name'] ?? '', role: j['Role'],
+    type: j['Type'] ?? 'Actor', imageTag: j['PrimaryImageTag']);
+}
+
+class MediaSourceInfo {
+  final String name;
+  final String container;
+  final int? sizeBytes;
+  final int? bitrate;
+  final int? videoWidth;
+  final int? videoHeight;
+  final String videoRange; // SDR / HDR10 / Dolby Vision...
+  const MediaSourceInfo({required this.name, required this.container, this.sizeBytes,
+    this.bitrate, this.videoWidth, this.videoHeight, this.videoRange = 'SDR'});
+  String get qualityLabel {
+    final h = videoHeight ?? 0, w = videoWidth ?? 0;
+    if (h >= 2000 || w >= 3800) return '4K';
+    if (h >= 1000 || w >= 1900) return '1080p';
+    if (h >= 700 || w >= 1200) return '720p';
+    return 'SD';
+  }
+  String get sizeText {
+    if (sizeBytes == null) return '';
+    final gb = sizeBytes! / 1000000000;
+    if (gb >= 1) return '${gb.toStringAsFixed(2)} GB';
+    return '${(sizeBytes! / 1000000).toStringAsFixed(0)} MB';
+  }
+  String get bitrateText =>
+      bitrate == null ? '' : '${(bitrate! / 1000000).toStringAsFixed(2)} Mbps';
+  factory MediaSourceInfo.fromJson(Map<String, dynamic> j) {
+    final streams = ((j['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>();
+    final video = streams.where((s) => s['Type'] == 'Video').firstOrNull;
+    return MediaSourceInfo(
+      name: j['Name'] ?? '', container: '${j['Container'] ?? ''}',
+      sizeBytes: j['Size'], bitrate: j['Bitrate'],
+      videoWidth: video?['Width'], videoHeight: video?['Height'],
+      videoRange: (video?['VideoRange'] as String?) ?? 'SDR');
+  }
+}
+
 class EmbyItem {
   final String id;
   final String name;
@@ -23,6 +72,12 @@ class EmbyItem {
   final String? overview;
   final int? productionYear;
   final double? communityRating;
+  final double? criticRating;
+  final String? officialRating; // PG-13, R, TV-MA...
+  final DateTime? premiereDate;
+  final List<String> productionLocations;
+  final List<EmbyPerson> people;
+  final bool isFavorite;
   final int? runTimeTicks; // 1 tick = 100ns
   final String? seriesName;
   final int? indexNumber; // 集數
@@ -33,10 +88,14 @@ class EmbyItem {
   final bool played;
   final String? collectionType; // movies, tvshows...
   const EmbyItem({required this.id, required this.name, required this.type,
-    this.overview, this.productionYear, this.communityRating, this.runTimeTicks,
+    this.overview, this.productionYear, this.communityRating, this.criticRating,
+    this.officialRating, this.premiereDate, this.productionLocations = const [],
+    this.people = const [], this.isFavorite = false,
+    this.runTimeTicks,
     this.seriesName, this.indexNumber, this.parentIndexNumber,
     this.primaryImageTags = const {}, this.genres = const [],
     this.playbackPositionTicks, this.played = false, this.collectionType});
+  bool get hasLogo => primaryImageTags.containsKey('Logo');
   Duration? get runtime => runTimeTicks == null ? null : Duration(microseconds: runTimeTicks! ~/ 10);
   Duration get resumePosition => Duration(microseconds: (playbackPositionTicks ?? 0) ~/ 10);
   double get playedPercentage => (runTimeTicks == null || runTimeTicks == 0 || playbackPositionTicks == null)
@@ -46,6 +105,12 @@ class EmbyItem {
     type: j['Type'] ?? '', overview: j['Overview'],
     productionYear: j['ProductionYear'],
     communityRating: (j['CommunityRating'] as num?)?.toDouble(),
+    criticRating: (j['CriticRating'] as num?)?.toDouble(),
+    officialRating: j['OfficialRating'],
+    premiereDate: j['PremiereDate'] == null ? null : DateTime.tryParse('${j['PremiereDate']}'),
+    productionLocations: ((j['ProductionLocations'] as List?) ?? []).map((e) => '$e').toList(),
+    people: ((j['People'] as List?) ?? []).map((e) => EmbyPerson.fromJson(e as Map<String, dynamic>)).toList(),
+    isFavorite: j['UserData']?['IsFavorite'] ?? false,
     runTimeTicks: j['RunTimeTicks'],
     seriesName: j['SeriesName'], indexNumber: j['IndexNumber'],
     parentIndexNumber: j['ParentIndexNumber'],

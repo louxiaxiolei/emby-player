@@ -86,6 +86,44 @@ class EmbyClient {
     final r = await _dio.get('/Users/${account.userId}/Items/$id', options: _opts);
     return EmbyItem.fromJson(r.data);
   }
+
+  /// 詳情頁用的完整資料: 演員、製作地、上映日、分級等
+  Future<EmbyItem> getItemDetail(String id) async {
+    final r = await _dio.get('/Users/${account.userId}/Items/$id',
+      queryParameters: {'Fields': 'People,Overview,Genres,ProductionLocations,PremiereDate,OfficialRating'},
+      options: _opts);
+    return EmbyItem.fromJson(r.data);
+  }
+
+  /// 播放資源資訊 (畫質/大小/碼率/HDR), 詳情頁資源卡用; 失敗回 null 不擋頁面
+  Future<MediaSourceInfo?> getMediaSourceInfo(String itemId) async {
+    try {
+      final r = await _dio.post('/Items/$itemId/PlaybackInfo',
+        queryParameters: {'UserId': account.userId},
+        data: {'UserId': account.userId}, options: _opts);
+      final list = (r.data['MediaSources'] as List?) ?? [];
+      if (list.isEmpty) return null;
+      return MediaSourceInfo.fromJson(list.first as Map<String, dynamic>);
+    } catch (_) { return null; }
+  }
+
+  /// 收藏 / 取消收藏
+  Future<void> setFavorite(String itemId, bool favorite) async {
+    if (favorite) {
+      await _dio.post('/Users/${account.userId}/FavoriteItems/$itemId', options: _opts);
+    } else {
+      await _dio.delete('/Users/${account.userId}/FavoriteItems/$itemId', options: _opts);
+    }
+  }
+
+  /// 標記已看 / 未看
+  Future<void> setPlayed(String itemId, bool played) async {
+    if (played) {
+      await _dio.post('/Users/${account.userId}/PlayedItems/$itemId', options: _opts);
+    } else {
+      await _dio.delete('/Users/${account.userId}/PlayedItems/$itemId', options: _opts);
+    }
+  }
   Future<List<EmbyItem>> getSeasons(String seriesId) =>
       getItems(parentId: seriesId, types: 'Season', sortBy: 'IndexNumber');
   Future<List<EmbyItem>> getEpisodes(String seriesId, String seasonId) async {

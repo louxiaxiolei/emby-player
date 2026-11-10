@@ -24,11 +24,27 @@ import UIKit
         return super.application(application, didFinishLaunchingWithOptions: launchOptions)
     }
 
+    private var recorderChannel: FlutterMethodChannel?
+    private var registerAttempts = 0
+
     private func registerRecorderChannel() {
-        guard let controller = window?.rootViewController as? FlutterViewController else { return }
+        guard recorderChannel == nil else { return }
+        guard let controller = findFlutterViewController() else {
+            // 新版 Flutter 用場景 (UIScene) 生命週期, didFinishLaunching 當下
+            // window/rootViewController 可能還不存在, 直接 return 會讓通道永遠沒註冊
+            // (Dart 側收到 MissingPluginException)。改為稍後重試, 最多約 15 秒。
+            registerAttempts += 1
+            if registerAttempts <= 60 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.registerRecorderChannel()
+                }
+            }
+            return
+        }
         let channel = FlutterMethodChannel(
             name: "tobey/recorder",
             binaryMessenger: controller.binaryMessenger)
+        recorderChannel = channel
 
         channel.setMethodCallHandler { call, result in
             switch call.method {
@@ -63,5 +79,16 @@ import UIKit
                 result(FlutterMethodNotImplemented)
             }
         }
+    }
+
+    private func findFlutterViewController() -> FlutterViewController? {
+        if let vc = window?.rootViewController as? FlutterViewController { return vc }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for w in windowScene.windows {
+                if let vc = w.rootViewController as? FlutterViewController { return vc }
+            }
+        }
+        return nil
     }
 }
