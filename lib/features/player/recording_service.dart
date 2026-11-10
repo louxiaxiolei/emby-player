@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 /// 邊播邊錄 — 原生螢幕錄製橋接 (原生實作已完整接好, 見 native/ 資料夾)
 /// iOS: ReplayKit (RPScreenRecorder) + AVAssetWriter 寫成 mp4, 接法見 native/ios/
@@ -37,14 +36,18 @@ class RecordingService {
         _ => '錄製出錯: ${e.message ?? e.code}',
       };
 
+  /// 上次錄好但因相簿權限沒存進去的檔案路徑, 開好權限後可重試儲存
+  String? pendingFilePath;
+  /// lastError 是相簿權限問題時為 true, UI 會顯示「去設定」按鈕
+  bool lastErrorNeedsSettings = false;
+
   Future<bool> start() async {
     lastError = null;
-    // 相簿寫入權限 (錄完要存進去)
-    final photos = await Permission.photos.request();
-    if (!photos.isGranted && !photos.isLimited) {
-      lastError = '需要相簿權限才能把錄好的影片存進去';
-      return false;
-    }
+    lastErrorNeedsSettings = false;
+    // 先向系統要「只加照片」權限 (我們只存不讀, 用 Gal 的 add-only 請求最不打擾)。
+    // 重點: 就算使用者這次拒絕, 也不要擋住錄製 — 先錄, 存的時候再處理權限,
+    // 檔案會留在 pendingFilePath, 開好權限可重試儲存, 不會整段白錄。
+    try { await Gal.requestAccess(toAlbum: true); } catch (_) {}
     try {
       await _ch.invokeMethod('startRecording');
       isRecording = true;
@@ -63,6 +66,7 @@ class RecordingService {
   /// 停止錄製並存入系統相簿, 回傳是否成功 (失敗原因看 lastError)
   Future<bool> stopAndSaveToGallery() async {
     lastError = null;
+    lastErrorNeedsSettings = false;
     try {
       final path = await _ch.invokeMethod<String>('stopRecording');
       isRecording = false;
@@ -72,8 +76,7 @@ class RecordingService {
         lastError = '錄製檔案產生失敗 (可能錄得太短)';
         return false;
       }
-      await Gal.putVideo(path, album: 'Tobey Player');
-      return true;
+      return await _saveToGallery(path);
     } on MissingPluginException {
       isRecording = false;
       _state.add(false);
@@ -89,6 +92,35 @@ class RecordingService {
       lastError = '存入相簿失敗: $e';
       return false;
     }
+  }
+
+  Future<bool> _saveToGallery(String path) async {
+    try {
+      var has = await Gal.hasAccess(toAlbum: true);
+      if (!has) has = await Gal.requestAccess(toAlbum: true);
+      if (!has) {
+        pendingFilePath = path;
+        lastErrorNeedsSettings = true;
+        lastError = '相簿權限還沒開, 影片先留在暫存。去設定開啟後點「重試儲存」';
+        return false;
+      }
+      await Gal.putVideo(path, album: 'Tobey Player');
+      pendingFilePath = null;
+      return true;
+    } on GalException catch (e) {
+      pendingFilePath = path;
+      lastError = '存入相簿失敗: $e';
+      return false;
+    }
+  }
+
+  /// 權限開好後, 把上次沒存進去的影片補存
+  Future<bool> retrySavePending() async {
+    final path = pendingFilePath;
+    if (path == null) return false;
+    lastError = null;
+    lastErrorNeedsSettings = false;
+    return _saveToGallery(path);
   }
 
   /// 和原生側同步狀態 (例如使用者從系統介面停掉錄影時)

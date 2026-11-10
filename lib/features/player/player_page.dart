@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
@@ -45,15 +46,29 @@ class _PlayerPageState extends State<PlayerPage> {
         isPaused: !_player.state.playing).catchError((_) {});
     });
   }
+  void _showRecordResult(bool ok, String okText) {
+    if (!mounted) return;
+    SnackBarAction? action;
+    if (!ok && _recorder.pendingFilePath != null) {
+      action = SnackBarAction(label: '重試儲存', onPressed: () async {
+        final retried = await _recorder.retrySavePending();
+        _showRecordResult(retried, '已存到系統相簿 (Tobey Player 相簿)');
+      });
+    } else if (!ok && _recorder.lastErrorNeedsSettings) {
+      action = SnackBarAction(label: '去設定', onPressed: () => openAppSettings());
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 6),
+      content: Text(ok ? okText : (_recorder.lastError ?? '操作失敗')),
+      action: action));
+  }
   Future<void> _toggleRecord() async {
     if (_recording) {
       final ok = await _recorder.stopAndSaveToGallery();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(ok ? '已存到系統相簿 (Tobey Player 相簿)' : (_recorder.lastError ?? '儲存失敗'))));
+      _showRecordResult(ok, '已存到系統相簿 (Tobey Player 相簿)');
     } else {
       final ok = await _recorder.start();
-      if (!ok && mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_recorder.lastError ?? '無法開始錄製')));
+      if (!ok) _showRecordResult(false, '');
     }
   }
   @override void dispose() {
@@ -66,6 +81,13 @@ class _PlayerPageState extends State<PlayerPage> {
   @override Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.black,
     body: Stack(children: [
       Center(child: Video(controller: _vc, controls: MaterialVideoControls)),
+      // 返回鍵: 左上角圓形半透明按鈕, 全螢幕外也能隨時退出播放頁
+      Positioned(top: 44, left: 16, child: SafeArea(child: Material(
+        color: Colors.black54, shape: const CircleBorder(),
+        child: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
+          tooltip: '返回',
+          onPressed: () => Navigator.of(context).pop())))),
       // 錄製按鈕: 紅點 + 計時, 疊在播放器右上, 不擋主要操作
       Positioned(top: 44, right: 16, child: SafeArea(child: Row(children: [
         if (_recording) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
