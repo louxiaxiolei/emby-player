@@ -10,7 +10,7 @@ class AppTheme {
     brightness: Brightness.dark, scaffoldBackgroundColor: bg,
     colorScheme: const ColorScheme.dark(primary: accent, secondary: accent2, surface: surface),
     appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent, elevation: 0),
-    cardTheme: CardTheme(color: surface, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+    cardTheme: CardThemeData(color: surface, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: surface.withOpacity(0.92), indicatorColor: accent.withOpacity(0.25)),
     useMaterial3: true,
