@@ -56,8 +56,9 @@ jobs:
         run: flutter build ios --release --no-codesign || true
       - name: 打包未簽名 IPA (Payload/Runner.app)
         run: |
-          APP=build/ios/iphoneos/Runner.app
-          test -d "$APP" || { echo "找不到 $APP, 編譯未完成"; exit 1; }
+          APP=$(find build/ios -name Runner.app -type d 2>/dev/null | head -1)
+          test -d "$APP" || { echo "找不到 Runner.app, 編譯未完成"; exit 1; }
+          echo "使用 $APP"
           rm -rf Payload && mkdir Payload
           cp -r "$APP" Payload/
           zip -qry TobeyPlayer-unsigned.ipa Payload

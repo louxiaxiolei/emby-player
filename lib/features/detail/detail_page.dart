@@ -117,7 +117,7 @@ class _DetailPageState extends State<DetailPage> {
             Material(color: Colors.black38, shape: const CircleBorder(),
               child: IconButton(icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 19),
                 onPressed: () => Navigator.of(context).pop())),
-          ])))),
+          ]))),
         const SizedBox(height: 64),
         // Logo / 片名 (置中)
         Padding(padding: const EdgeInsets.symmetric(horizontal: 28), child: Center(child:
