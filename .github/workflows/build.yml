@@ -52,20 +52,12 @@ jobs:
         run: python3 scripts/setup_native.py
       - name: 取得套件
         run: flutter pub get
-      - name: 只產生 iOS 設定 (不走 flutter build, 避開它對 Development Team 的檢查)
-        run: flutter build ios --config-only --release
-      - name: 用 xcodebuild 編真機版 (關閉簽名)
-        run: |
-          xcodebuild -workspace ios/Runner.xcworkspace \
-            -scheme Runner -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$PWD/build/derived" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+      - name: 編真機版 (Xcode 編譯完成後 flutter 會因無簽名團隊報錯, 忽略其退出碼, 下一步驗產物)
+        run: flutter build ios --release --no-codesign || true
       - name: 打包未簽名 IPA (Payload/Runner.app)
         run: |
-          APP=$(find build/derived/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          echo "App: $APP"
+          APP=build/ios/iphoneos/Runner.app
+          test -d "$APP" || { echo "找不到 $APP, 編譯未完成"; exit 1; }
           rm -rf Payload && mkdir Payload
           cp -r "$APP" Payload/
           zip -qry TobeyPlayer-unsigned.ipa Payload
