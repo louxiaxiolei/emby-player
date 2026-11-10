@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../core/emby/emby_client.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
+import '../../core/theme/app_theme.dart';
 import '../settings/account_controller.dart';
 import 'recording_service.dart';
 
@@ -21,6 +22,14 @@ class _PlayerPageState extends State<PlayerPage> {
   final _recorder = RecordingService();
   Timer? _progressTimer; bool _recording = false;
   EmbyClient? _client; // initState 就先存好 — dispose 裡不能再碰 context
+  // 音軌 / 字幕 / 即時速率
+  List<AudioTrack> _audioTracks = [];
+  List<SubtitleTrack> _subTracks = [];
+  Track? _currentTrack;
+  List<ExternalSubtitle> _extSubs = [];
+  ExternalSubtitle? _activeExtSub;
+  String _rate = '';
+  Timer? _rateTimer;
 
   @override void initState() { super.initState();
     _client = context.read<AccountController>().client;
@@ -31,8 +40,81 @@ class _PlayerPageState extends State<PlayerPage> {
     // 起播加速: mpv 低延遲設定 — 小初始緩衝先出畫面, 背景再續填
     _player = Player(configuration: const PlayerConfiguration(bufferSize: 32 * 1024 * 1024));
     _vc = VideoController(_player);
+    _player.stream.tracks.listen((t) { if (mounted) setState(() {
+      _audioTracks = t.audio; _subTracks = t.subtitle; }); });
+    _player.stream.track.listen((t) { if (mounted) setState(() => _currentTrack = t); });
+    _rateTimer = Timer.periodic(const Duration(seconds: 1), (_) => _pollRate());
     _initPlayback();
     _recorder.isRecordingStream.listen((v) { if (mounted) setState(() => _recording = v); });
+  }
+  /// 即時速率: 優先 mpv 的 cache-speed (實際下載速度), 沒有就用串流碼率
+  Future<void> _pollRate() async {
+    try {
+      final platform = _player.platform as dynamic;
+      var bytes = int.tryParse('${await platform.getProperty('cache-speed')}') ?? 0;
+      if (bytes <= 0) {
+        final vb = int.tryParse('${await platform.getProperty('video-bitrate')}') ?? 0;
+        final ab = int.tryParse('${await platform.getProperty('audio-bitrate')}') ?? 0;
+        bytes = (vb + ab) ~/ 8;
+      }
+      final text = bytes <= 0 ? '' : (bytes >= 1000000
+        ? '${(bytes / 1000000).toStringAsFixed(2)} MB/s'
+        : '${(bytes / 1000).toStringAsFixed(0)} KB/s');
+      if (mounted && text != _rate) setState(() => _rate = text);
+    } catch (_) {}
+  }
+  void _showAudioSheet() {
+    showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('音軌',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+        if (_audioTracks.isEmpty) const ListTile(title: Text('此檔案沒有可切換的音軌',
+          style: TextStyle(color: Colors.white54))),
+        ..._audioTracks.map((t) => ListTile(
+          leading: Icon(_currentTrack?.audio == t ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: _currentTrack?.audio == t ? AppTheme.accent2 : Colors.white38),
+          title: Text(t.title ?? t.language ?? '音軌 ${t.id}'),
+          subtitle: Text([t.language, t.codec].where((e) => e != null && e.isNotEmpty).join(' · '),
+            style: const TextStyle(color: Colors.white38, fontSize: 12)),
+          onTap: () { _player.setAudioTrack(t); Navigator.pop(ctx); })),
+        const SizedBox(height: 8),
+      ])));
+  }
+  void _showSubtitleSheet() {
+    showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
+      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+        ListTile(
+          leading: Icon(_activeExtSub == null && _currentTrack?.subtitle == SubtitleTrack.no()
+            ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: _activeExtSub == null && _currentTrack?.subtitle == SubtitleTrack.no()
+              ? AppTheme.accent2 : Colors.white38),
+          title: const Text('關閉字幕'),
+          onTap: () { setState(() => _activeExtSub = null);
+            _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); }),
+        ..._subTracks.where((t) => t.id != 'no' && t.id != 'auto').map((t) => ListTile(
+          leading: Icon(_activeExtSub == null && _currentTrack?.subtitle == t
+            ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: _activeExtSub == null && _currentTrack?.subtitle == t ? AppTheme.accent2 : Colors.white38),
+          title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
+          subtitle: Text(t.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+          onTap: () { setState(() => _activeExtSub = null);
+            _player.setSubtitleTrack(t); Navigator.pop(ctx); })),
+        if (_extSubs.isNotEmpty) ...[
+          const Divider(color: Colors.white12),
+          const ListTile(title: Text('Emby 外掛字幕', style: TextStyle(color: Colors.white54, fontSize: 13))),
+          ..._extSubs.map((s) => ListTile(
+            leading: Icon(_activeExtSub == s ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              color: _activeExtSub == s ? AppTheme.accent2 : Colors.white38),
+            title: Text(s.title),
+            subtitle: Text(s.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            onTap: () { setState(() => _activeExtSub = s);
+              _player.setSubtitleTrack(SubtitleTrack.uri(s.url, title: s.title, language: s.language));
+              Navigator.pop(ctx); })),
+        ],
+        const SizedBox(height: 8),
+      ]))));
   }
   Future<void> _initPlayback() async {
     final ctrl = context.read<AccountController>();
@@ -44,6 +126,7 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('demuxer-readahead-secs', '10');
     await platform.setProperty('network-timeout', '10');
     final source = await PlaybackResolver(ctrl.active!).resolve(widget.item.id);
+    if (mounted) setState(() => _extSubs = source.externalSubtitles);
     await _player.open(Media(source.url,
       start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
     final client = ctrl.client!;
@@ -84,6 +167,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // 例外會讓後面的 _player.dispose() 沒執行到 → 返回後還在背景播放, 只能殺 App)。
     // 所有清理都只用 initState 存好的欄位, 並且先停播放器再做其他事。
     _progressTimer?.cancel();
+    _rateTimer?.cancel();
     Duration pos = Duration.zero;
     try { pos = _player.state.position; } catch (_) {}
     try { _player.stop(); } catch (_) {}
@@ -111,8 +195,22 @@ class _PlayerPageState extends State<PlayerPage> {
             style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600,
               shadows: [Shadow(color: Colors.black87, blurRadius: 6)]))),
       ]))),
-      // 錄製按鈕: 紅點 + 計時, 疊在播放器右上, 不擋主要操作
+      // 右上工具列: 即時速率 + 音軌 + 字幕 + 錄製
       Positioned(top: 12, right: 12, child: SafeArea(child: Row(children: [
+        if (_rate.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
+          child: Row(children: [const Icon(Icons.arrow_downward, color: Colors.lightGreenAccent, size: 11),
+            const SizedBox(width: 3),
+            Text(_rate, style: const TextStyle(color: Colors.white, fontSize: 11.5))])),
+        const SizedBox(width: 8),
+        Material(color: Colors.black54, shape: const CircleBorder(),
+          child: IconButton(icon: const Icon(Icons.audiotrack, color: Colors.white, size: 19),
+            tooltip: '音軌', onPressed: _showAudioSheet)),
+        const SizedBox(width: 8),
+        Material(color: Colors.black54, shape: const CircleBorder(),
+          child: IconButton(icon: const Icon(Icons.subtitles, color: Colors.white, size: 19),
+            tooltip: '字幕', onPressed: _showSubtitleSheet)),
+        const SizedBox(width: 8),
         if (_recording) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
           child: const Row(children: [Icon(Icons.circle, color: Colors.red, size: 10),

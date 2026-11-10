@@ -121,8 +121,15 @@ class EmbyItem {
     collectionType: j['CollectionType']);
 }
 
+class ExternalSubtitle {
+  final String url; final String title; final String? language;
+  const ExternalSubtitle({required this.url, required this.title, this.language});
+}
+
 class PlaySource {
   final String url; final bool isDirectPlay; final String container;
   final List<Map<String, dynamic>> mediaStreams;
-  const PlaySource({required this.url, required this.isDirectPlay, required this.container, required this.mediaStreams});
+  final List<ExternalSubtitle> externalSubtitles;
+  const PlaySource({required this.url, required this.isDirectPlay, required this.container,
+    required this.mediaStreams, this.externalSubtitles = const []});
 }

@@ -49,8 +49,20 @@ class PlaybackResolver {
       url = '${account.serverUrl}${ms['TranscodingUrl']}&api_key=${account.accessToken}';
       direct = false;
     }
+    // Emby 外掛字幕 (DeliveryMethod=External 的字幕流有獨立網址, 播放器可直接載入切換)
+    final extSubs = ((ms['MediaStreams'] as List?) ?? [])
+      .where((s) => s['Type'] == 'Subtitle' && s['DeliveryMethod'] == 'External' && s['DeliveryUrl'] != null)
+      .map((s) {
+        var u = '${s['DeliveryUrl']}';
+        if (!u.startsWith('http')) u = '${account.serverUrl}$u';
+        if (!u.contains('api_key')) u += '${u.contains('?') ? '&' : '?'}api_key=${account.accessToken}';
+        return ExternalSubtitle(url: u,
+          title: (s['DisplayTitle'] as String?) ?? (s['Language'] as String?) ?? '外掛字幕',
+          language: s['Language'] as String?);
+      }).toList();
     final src = PlaySource(url: url, isDirectPlay: direct, container: '${ms['Container']}',
-      mediaStreams: ((ms['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>());
+      mediaStreams: ((ms['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>(),
+      externalSubtitles: extSubs);
     _cache[itemId] = (DateTime.now(), src);
     return src;
   }
