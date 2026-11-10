@@ -117,22 +117,22 @@ final class ScreenRecorder {
 
         // 畫質拉滿: 優先 HEVC 30 Mbps (同畫質檔案比 H.264 小, iPhone 都有硬編);
         // 裝置/writer 不接受時退回 H.264 40 Mbps。
-        func makeVideoInput(codec: AVVideoCodecType, bitRate: Int, profile: String) -> AVAssetWriterInput {
+        // 注意: HEVC 不帶 ProfileLevel 鍵 (AVVideoProfileLevelHEVC_Main_AutoLevel
+        // 這個 Swift 常量在目前 SDK 不存在, 寫了會編譯失敗; 不帶時系統自動選 Main profile)。
+        func makeVideoInput(codec: AVVideoCodecType, bitRate: Int, profile: String?) -> AVAssetWriterInput {
+            var compression: [String: Any] = [AVVideoAverageBitRateKey: bitRate]
+            if let profile = profile { compression[AVVideoProfileLevelKey] = profile }
             let settings: [String: Any] = [
                 AVVideoCodecKey: codec,
                 AVVideoWidthKey: outW,
                 AVVideoHeightKey: outH,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: bitRate,
-                    AVVideoProfileLevelKey: profile,
-                ],
+                AVVideoCompressionPropertiesKey: compression,
             ]
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             input.expectsMediaDataInRealTime = true
             return input
         }
-        var videoInput = makeVideoInput(codec: .hevc, bitRate: 30_000_000,
-            profile: AVVideoProfileLevelHEVC_Main_AutoLevel)
+        var videoInput = makeVideoInput(codec: .hevc, bitRate: 30_000_000, profile: nil)
         if writer.canAdd(videoInput) {
             writer.add(videoInput)
         } else {

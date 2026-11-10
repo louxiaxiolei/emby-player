@@ -58,6 +58,9 @@ jobs:
         run: |
           APP=$(find build/ios -name Runner.app -type d 2>/dev/null | head -1)
           test -d "$APP" || { echo "找不到 Runner.app, 編譯未完成"; exit 1; }
+          # 防呆: 必須是完整成品 (有主程式 + App.framework), 半成品殼直接擋下
+          test -f "$APP/Runner" || { echo "$APP 缺主程式 Runner, 編譯未完成"; exit 1; }
+          test -d "$APP/Frameworks/App.framework" || { echo "$APP 缺 App.framework, 編譯未完成"; exit 1; }
           echo "使用 $APP"
           rm -rf Payload && mkdir Payload
           cp -r "$APP" Payload/
@@ -69,6 +72,9 @@ jobs:
           done
           zip -qry TobeyPlayer-unsigned.ipa Payload
           ls -lh TobeyPlayer-unsigned.ipa
+          # 防呆: 正常 IPA 約 14MB, 太小一定是殼
+          SIZE=$(stat -f%z TobeyPlayer-unsigned.ipa)
+          test "$SIZE" -gt 5000000 || { echo "IPA 只有 $SIZE bytes, 疑似半成品"; exit 1; }
       - name: 驗證 IPA 內 Info.plist 含相簿權限說明 (缺了點錄影會閃退, 直接擋下)
         run: |
           PLIST=Payload/Runner.app/Info.plist
