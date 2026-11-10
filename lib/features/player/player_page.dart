@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/emby/emby_client.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
@@ -154,13 +155,27 @@ class _PlayerPageState extends State<PlayerPage> {
       action: action));
   }
   Future<void> _toggleRecord() async {
-    if (_recording) {
-      final ok = await _recorder.stopAndSaveToGallery();
-      _showRecordResult(ok, '已存到系統相簿 (Tobey Player 相簿)');
-    } else {
-      final ok = await _recorder.start();
-      if (!ok) _showRecordResult(false, '');
+    if (_recording) { await _stopRecording(); return; }
+    // 第一次錄影先講清楚: 開始後畫面按鈕會全隱藏 (才不會被錄進去), 點兩下畫面停止
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('tobey_record_hint_v1') != true) {
+      if (!mounted) return;
+      final go = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('錄影小提示'),
+        content: const Text('開始錄影後, 畫面上所有按鈕和控制列會自動隱藏, 不會被錄進去。\n\n錄影中想停止: 點兩下畫面即可。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('知道了, 開始錄影')),
+        ])) ?? false;
+      await prefs.setBool('tobey_record_hint_v1', true);
+      if (!go) return;
     }
+    final ok = await _recorder.start();
+    if (!ok) _showRecordResult(false, '');
+  }
+  Future<void> _stopRecording() async {
+    final ok = await _recorder.stopAndSaveToGallery();
+    _showRecordResult(ok, '已存到系統相簿 (Tobey Player 相簿)');
   }
   @override void dispose() {
     // 關鍵: dispose 裡絕對不要用 context (widget 已 deactivated, context.read 會拋例外,
@@ -181,9 +196,16 @@ class _PlayerPageState extends State<PlayerPage> {
   }
   @override Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.black,
     body: Stack(children: [
-      Center(child: Video(controller: _vc, controls: MaterialVideoControls)),
+      Center(child: Video(controller: _vc,
+        // 錄影中關掉控制列 — 畫面上任何 UI 都會被 ReplayKit 錄進去
+        controls: _recording ? NoVideoControls : MaterialVideoControls)),
+      // 錄影中的透明手勢層: 點兩下畫面停止錄影 (不顯示任何 UI)
+      if (_recording) Positioned.fill(child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onDoubleTap: _stopRecording,
+        child: Container(color: Colors.transparent))),
       // 返回鍵: 左上角圓形半透明按鈕 + 片名, 隨時可退出播放頁 (退出即停播, 見 dispose)
-      Positioned(top: 12, left: 12, child: SafeArea(child: Row(children: [
+      if (!_recording) Positioned(top: 12, left: 12, child: SafeArea(child: Row(children: [
         Material(color: Colors.black54, shape: const CircleBorder(),
           child: IconButton(
             icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
@@ -195,8 +217,8 @@ class _PlayerPageState extends State<PlayerPage> {
             style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600,
               shadows: [Shadow(color: Colors.black87, blurRadius: 6)]))),
       ]))),
-      // 右上工具列: 即時速率 + 音軌 + 字幕 + 錄製
-      Positioned(top: 12, right: 12, child: SafeArea(child: Row(children: [
+      // 右上工具列: 即時速率 + 音軌 + 字幕 + 錄製 (錄影中整列隱藏, 不入鏡)
+      if (!_recording) Positioned(top: 12, right: 12, child: SafeArea(child: Row(children: [
         if (_rate.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
           child: Row(children: [const Icon(Icons.arrow_downward, color: Colors.lightGreenAccent, size: 11),
