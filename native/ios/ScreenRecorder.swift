@@ -1,13 +1,20 @@
 import UIKit
 import ReplayKit
 import AVFoundation
+import CoreImage
 
-/// iOS 邊播邊錄 — 完整實作。
+/// iOS 邊播邊錄 — 完整實作 (v2: 方向處理)。
 ///
 /// 作法: RPScreenRecorder.startCapture 逐幀給我們畫面 (CMSampleBuffer),
 /// 用 AVAssetWriter + PixelBufferAdaptor 把畫面寫成 H.264 mp4;
 /// App 內聲音走 .audioApp sample, 以 AAC 寫入第二條軌 (來源不支援時自動略過)。
 /// 停止後回傳 tmp 目錄的 mp4 路徑, Dart 側用 Gal 存入系統相簿。
+///
+/// 方向 (v1.0.3 的教訓): ReplayKit 在 iPhone 上送來的幀是「原生直向」
+/// (1290x2796), 橫屏 App 的畫面在幀裡是側著的, 直接寫入就會得到直向影片。
+/// 本版在第一幀抵達時才建立 writer, 用幀的真實尺寸;
+/// 若當下介面是橫屏而幀是直向, 用 CIContext 把每幀轉正 90° 再寫入,
+/// 成品是像素層級的橫向影片, 任何播放器打開都正確, 不依賴旋轉 metadata。
 ///
 /// 系統行為 (Apple 規定, 無法繞過):
 /// - 開始錄製時系統會顯示錄影指示, 使用者可在控制中心停止
@@ -20,9 +27,15 @@ final class ScreenRecorder {
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var pixelAdaptor: AVAssetWriterInputPixelBufferAdaptor?
-    private var startTime: CMTime?
+    private var outputURL: URL?
     private(set) var isRecording = false
     private let queue = DispatchQueue(label: "com.tobey.recorder.writer")
+
+    // 方向處理狀態 (第一幀時決定, 整段錄影固定)
+    private var interfaceOrientation: UIInterfaceOrientation = .portrait
+    private var rotation: CGImagePropertyOrientation? // nil = 不轉
+    private var rotationPool: CVPixelBufferPool?
+    private let ciContext = CIContext()
 
     enum RecorderError: Error {
         case alreadyRecording
@@ -36,26 +49,76 @@ final class ScreenRecorder {
         guard RPScreenRecorder.shared().isAvailable else {
             completion(RecorderError.screenUnavailable); return
         }
-
-        // 錄影尺寸必須和 ReplayKit 實際送來的 pixel buffer 完全一致 (螢幕原生像素),
-        // 自行縮放過的尺寸會讓 PixelBufferAdaptor append 失敗甚至讓 writer 出錯。
-        var width = Int(UIScreen.main.nativeBounds.width)
-        var height = Int(UIScreen.main.nativeBounds.height)
-        width -= width % 2
-        height -= height % 2
-
-        let url = FileManager.default.temporaryDirectory
+        // 在主執行緒 (channel 呼叫即主執行緒) 先記下目前介面方向
+        interfaceOrientation = currentInterfaceOrientation()
+        rotation = nil
+        rotationPool = nil
+        writer = nil
+        outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("tobey-\(Int(Date().timeIntervalSince1970)).mp4")
-        try? FileManager.default.removeItem(at: url)
+        if let url = outputURL { try? FileManager.default.removeItem(at: url) }
+        isRecording = true
 
-        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else {
-            completion(RecorderError.writerSetupFailed); return
+        RPScreenRecorder.shared().isMicrophoneEnabled = false
+        RPScreenRecorder.shared().startCapture { [weak self] sampleBuffer, sampleType, error in
+            guard let self = self else { return }
+            if let error = error {
+                print("[TobeyRecorder] capture error: \(error.localizedDescription)")
+                return
+            }
+            self.queue.async { self.handleSample(sampleBuffer, type: sampleType) }
+        } completionHandler: { error in
+            if let error = error {
+                self.isRecording = false
+                completion(error)
+            } else {
+                completion(nil)
+            }
+        }
+    }
+
+    private func currentInterfaceOrientation() -> UIInterfaceOrientation {
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene { return ws.interfaceOrientation }
+        }
+        return .portrait
+    }
+
+    /// 第一幀抵達時建立 writer; 尺寸用幀的真實大小, 方向依介面方向決定
+    private func setupWriterIfNeeded(with pixelBuffer: CVPixelBuffer) -> Bool {
+        if writer != nil { return true }
+        guard let url = outputURL,
+              let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return false }
+
+        let srcW = CVPixelBufferGetWidth(pixelBuffer)
+        let srcH = CVPixelBufferGetHeight(pixelBuffer)
+        var outW = srcW, outH = srcH
+        // 幀是直向但介面橫屏 → 需要轉正: 輸出尺寸互換
+        if srcH > srcW && (interfaceOrientation == .landscapeLeft || interfaceOrientation == .landscapeRight) {
+            // landscapeLeft (裝置順時針轉, home 鍵在左) → 內容需順時針轉正 (.right)
+            // landscapeRight → 逆時針轉正 (.left)
+            rotation = interfaceOrientation == .landscapeLeft ? .right : .left
+            outW = srcH - (srcH % 2)
+            outH = srcW - (srcW % 2)
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 3,
+            ]
+            let bufferAttrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: outW,
+                kCVPixelBufferHeightKey as String: outH,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as CFDictionary,
+            ]
+            var pool: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary,
+                bufferAttrs as CFDictionary, &pool)
+            rotationPool = pool
         }
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
+            AVVideoWidthKey: outW,
+            AVVideoHeightKey: outH,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: 8_000_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -63,15 +126,15 @@ final class ScreenRecorder {
         ]
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = true
-        guard writer.canAdd(videoInput) else { completion(RecorderError.writerSetupFailed); return }
+        guard writer.canAdd(videoInput) else { return false }
         writer.add(videoInput)
 
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferWidthKey as String: outW,
+                kCVPixelBufferHeightKey as String: outH,
             ])
 
         let audioSettings: [String: Any] = [
@@ -88,50 +151,43 @@ final class ScreenRecorder {
         self.writer = writer
         self.videoInput = videoInput
         self.pixelAdaptor = adaptor
-        self.startTime = nil
-        self.isRecording = true
-
-        RPScreenRecorder.shared().isMicrophoneEnabled = false
-        RPScreenRecorder.shared().startCapture { [weak self] sampleBuffer, sampleType, error in
-            guard let self = self else { return }
-            if let error = error {
-                // 系統中止 (例如使用者從控制中心停掉) — 讓下一次 stop 能正常收尾
-                print("[TobeyRecorder] capture error: \(error.localizedDescription)")
-                return
-            }
-            self.queue.async { self.handleSample(sampleBuffer, type: sampleType) }
-        } completionHandler: { error in
-            if let error = error {
-                self.isRecording = false
-                completion(error)
-            } else {
-                completion(nil)
-            }
-        }
+        return true
     }
 
     private func handleSample(_ sampleBuffer: CMSampleBuffer, type: RPSampleBufferType) {
-        guard let writer = writer else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-
         switch type {
         case .video:
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            guard setupWriterIfNeeded(with: pixelBuffer), let writer = writer else { return }
             if writer.status == .unknown {
                 guard writer.startWriting() else {
                     print("[TobeyRecorder] startWriting 失敗: \(writer.error?.localizedDescription ?? "?")")
                     return
                 }
                 writer.startSession(atSourceTime: pts)
-                startTime = pts
             }
             guard writer.status == .writing,
                   let input = videoInput, input.isReadyForMoreMediaData,
                   let adaptor = pixelAdaptor else { return }
-            adaptor.append(pixelBuffer, withPresentationTime: pts)
+            if let rotation = rotation, let pool = rotationPool {
+                // 轉正後寫入: CIImage 旋轉 → 畫進 pool 的橫向 buffer
+                var dest: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dest)
+                guard let destBuffer = dest else { return }
+                var image = CIImage(cvPixelBuffer: pixelBuffer).oriented(rotation)
+                let origin = image.extent.origin
+                if origin.x != 0 || origin.y != 0 {
+                    image = image.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+                }
+                ciContext.render(image, to: destBuffer)
+                adaptor.append(destBuffer, withPresentationTime: pts)
+            } else {
+                adaptor.append(pixelBuffer, withPresentationTime: pts)
+            }
 
         case .audioApp:
-            guard writer.status == .writing,
+            guard let writer = writer, writer.status == .writing,
                   let input = audioInput, input.isReadyForMoreMediaData else { return }
             input.append(sampleBuffer)
 
@@ -146,10 +202,13 @@ final class ScreenRecorder {
         guard isRecording else { completion(nil, RecorderError.notRecording); return }
         isRecording = false
         RPScreenRecorder.shared().stopCapture { [weak self] _ in
-            guard let self = self, let writer = self.writer else {
-                completion(nil, RecorderError.notRecording); return
-            }
+            guard let self = self else { completion(nil, RecorderError.notRecording); return }
             self.queue.async {
+                guard let writer = self.writer else {
+                    // 一幀都沒錄到 (例如按太快)
+                    DispatchQueue.main.async { completion(nil, RecorderError.writerSetupFailed) }
+                    return
+                }
                 self.videoInput?.markAsFinished()
                 self.audioInput?.markAsFinished()
                 writer.finishWriting {
@@ -158,7 +217,9 @@ final class ScreenRecorder {
                     self.videoInput = nil
                     self.audioInput = nil
                     self.pixelAdaptor = nil
-                    self.startTime = nil
+                    self.rotation = nil
+                    self.rotationPool = nil
+                    self.outputURL = nil
                     DispatchQueue.main.async {
                         completion(path, path == nil ? RecorderError.writerSetupFailed : nil)
                     }
