@@ -61,6 +61,12 @@ jobs:
           echo "使用 $APP"
           rm -rf Payload && mkdir Payload
           cp -r "$APP" Payload/
+          # 保底: 直接把相簿權限說明寫進成品 Info.plist (不依賴模板合併行為)
+          PLIST=Payload/Runner.app/Info.plist
+          for KEY in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription; do
+            /usr/libexec/PlistBuddy -c "Set :$KEY 把你在 Tobey Player 錄製的影片存到相簿" "$PLIST" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :$KEY string 把你在 Tobey Player 錄製的影片存到相簿" "$PLIST"
+          done
           zip -qry TobeyPlayer-unsigned.ipa Payload
           ls -lh TobeyPlayer-unsigned.ipa
       - name: 驗證 IPA 內 Info.plist 含相簿權限說明 (缺了點錄影會閃退, 直接擋下)

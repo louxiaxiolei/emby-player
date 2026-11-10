@@ -1,7 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../core/emby/emby_client.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
 import '../../core/theme/app_theme.dart';
@@ -149,7 +148,7 @@ class _DetailPageState extends State<DetailPage> {
                       Text(_fmtClock(it.resumePosition),
                         style: const TextStyle(color: Colors.black54, fontSize: 11.5, height: 1.1)),
                   ]),
-                ])))),
+                ]))))),
             const SizedBox(width: 10),
             Container(height: 54, decoration: BoxDecoration(
               color: Colors.white.withOpacity(0.14), borderRadius: BorderRadius.circular(28),
