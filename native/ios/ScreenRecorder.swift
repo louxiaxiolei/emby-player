@@ -37,14 +37,10 @@ final class ScreenRecorder {
             completion(RecorderError.screenUnavailable); return
         }
 
-        // 以目前螢幕邏輯解析度為錄影尺寸 (上限 1080 寬, 省空間)
-        let scale = UIScreen.main.scale
-        var width = Int(UIScreen.main.bounds.width * scale)
-        var height = Int(UIScreen.main.bounds.height * scale)
-        if width > 1080 {
-            height = height * 1080 / width
-            width = 1080
-        }
+        // 錄影尺寸必須和 ReplayKit 實際送來的 pixel buffer 完全一致 (螢幕原生像素),
+        // 自行縮放過的尺寸會讓 PixelBufferAdaptor append 失敗甚至讓 writer 出錯。
+        var width = Int(UIScreen.main.nativeBounds.width)
+        var height = Int(UIScreen.main.nativeBounds.height)
         width -= width % 2
         height -= height % 2
 
@@ -61,7 +57,7 @@ final class ScreenRecorder {
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 6_000_000,
+                AVVideoAverageBitRateKey: 8_000_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             ],
         ]
@@ -122,7 +118,10 @@ final class ScreenRecorder {
         case .video:
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             if writer.status == .unknown {
-                writer.startWriting()
+                guard writer.startWriting() else {
+                    print("[TobeyRecorder] startWriting 失敗: \(writer.error?.localizedDescription ?? "?")")
+                    return
+                }
                 writer.startSession(atSourceTime: pts)
                 startTime = pts
             }

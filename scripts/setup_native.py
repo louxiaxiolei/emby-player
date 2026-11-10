@@ -57,14 +57,20 @@ combined += "\n// MARK: - ScreenRecorder (由 scripts/setup_native.py 併入)\n"
 print("[setup_native] iOS AppDelegate.swift 已寫入 (含 ScreenRecorder)")
 
 plist_path = runner / "Info.plist"
-plist = plist_path.read_text()
-additions = """	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>把你在 Tobey Player 錄製的影片存到相簿</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>把你在 Tobey Player 錄製的影片存到相簿</string>
-</dict>"""
-if "NSPhotoLibraryAddUsageDescription" not in plist:
-    plist = plist.replace("</dict>", additions, 1)
-    plist_path.write_text(plist)
-print("[setup_native] Info.plist 已合併相簿說明")
+# 用 plistlib 做結構化合併: 鍵必須落在頂層 dict。
+# (v1.0.1 的教訓: 用字串 replace 第一個 </dict> 會把鍵塞進巢狀 dict,
+#  編出來的 Info.plist 頂層沒有權限說明, iOS 請求相簿權限時直接閃退。)
+import plistlib
+with open(plist_path, "rb") as f:
+    plist_data = plistlib.load(f)
+desc = "把你在 Tobey Player 錄製的影片存到相簿"
+plist_data["NSPhotoLibraryAddUsageDescription"] = desc
+plist_data["NSPhotoLibraryUsageDescription"] = desc
+with open(plist_path, "wb") as f:
+    plistlib.dump(plist_data, f)
+with open(plist_path, "rb") as f:
+    check = plistlib.load(f)
+assert check.get("NSPhotoLibraryAddUsageDescription") == desc, "Info.plist 合併驗證失敗"
+assert check.get("NSPhotoLibraryUsageDescription") == desc, "Info.plist 合併驗證失敗"
+print("[setup_native] Info.plist 已合併相簿說明 (頂層鍵驗證通過)")
 print("[setup_native] 完成")

@@ -62,6 +62,13 @@ jobs:
           cp -r "$APP" Payload/
           zip -qry TobeyPlayer-unsigned.ipa Payload
           ls -lh TobeyPlayer-unsigned.ipa
+      - name: 驗證 IPA 內 Info.plist 含相簿權限說明 (缺了點錄影會閃退, 直接擋下)
+        run: |
+          PLIST=Payload/Runner.app/Info.plist
+          for KEY in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription; do
+            /usr/libexec/PlistBuddy -c "Print :$KEY" "$PLIST" >/dev/null || { echo "Info.plist 缺少 $KEY"; exit 1; }
+          done
+          echo "Info.plist 權限鍵驗證通過"
       - uses: actions/upload-artifact@v4
         with:
           name: tobey-player-ios-ipa-unsigned
