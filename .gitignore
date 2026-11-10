@@ -1,0 +1,23 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+# 平台生成物 (由 flutter create 在 CI/本機生成, 不進版控)
+/android/
+/ios/
+# 系統與編輯器
+.DS_Store
+.idea/
+.vscode/
+*.iml
+# 簽名與密鑰 (絕對不要提交)
+*.jks
+*.keystore
+key.properties
+*.p12
+*.mobileprovision
+AuthKey_*.p8

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""把 native/ 的原生錄製程式碼自動接進 flutter create 生成的平台工程。
+用法: flutter create . 之後, 在專案根目錄跑 `python3 scripts/setup_native.py`
+CI 和本機共用同一支腳本, 接法只有一份, 不會兩邊不一致。"""
+import pathlib, shutil, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+native = root / "native"
+
+def fail(msg):
+    print(f"[setup_native] {msg}"); sys.exit(1)
+
+# ---------- Android ----------
+kt_dir = root / "android/app/src/main/kotlin/com/example/emby_player"
+if not kt_dir.exists():
+    # 找實際的 MainActivity 位置 (套件名不同時)
+    found = list((root / "android/app/src/main").rglob("MainActivity.kt"))
+    if not found: fail("找不到 Android MainActivity.kt, 請先跑 flutter create .")
+    kt_dir = found[0].parent
+shutil.copy(native / "android/MainActivity.kt", kt_dir / "MainActivity.kt")
+shutil.copy(native / "android/ScreenRecordService.kt", kt_dir / "ScreenRecordService.kt")
+print(f"[setup_native] Android Kotlin 已複製到 {kt_dir}")
+
+manifest_path = root / "android/app/src/main/AndroidManifest.xml"
+manifest = manifest_path.read_text()
+perms = """    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+"""
+if "FOREGROUND_SERVICE_MEDIA_PROJECTION" not in manifest:
+    manifest = manifest.replace("<application", perms + "<application", 1)
+service = """        <service
+            android:name=".ScreenRecordService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection"/>
+    </application>"""
+if "ScreenRecordService" not in manifest:
+    manifest = manifest.replace("</application>", service, 1)
+manifest_path.write_text(manifest)
+print("[setup_native] AndroidManifest 已合併權限與 service")
+
+# ---------- iOS ----------
+runner = root / "ios/Runner"
+if not runner.exists(): fail("找不到 ios/Runner, 請先跑 flutter create .")
+# 把 ScreenRecorder 類別併進 AppDelegate.swift 一起送出,
+# 這樣不用改 project.pbxproj 新增檔案參照, Xcode 直接編得到。
+app_delegate = (native / "ios/AppDelegate.swift").read_text()
+recorder = (native / "ios/ScreenRecorder.swift").read_text()
+# 去掉 ScreenRecorder 重複的 import (AppDelegate 已有 Flutter/UIKit, 補上 ReplayKit/AVFoundation)
+recorder_body = recorder
+for line in ["import UIKit\n", "import ReplayKit\n", "import AVFoundation\n"]:
+    recorder_body = recorder_body.replace(line, "")
+combined = app_delegate.replace("import Flutter\n", "import Flutter\nimport ReplayKit\nimport AVFoundation\n")
+combined += "\n// MARK: - ScreenRecorder (由 scripts/setup_native.py 併入)\n" + recorder_body
+(runner / "AppDelegate.swift").write_text(combined)
+print("[setup_native] iOS AppDelegate.swift 已寫入 (含 ScreenRecorder)")
+
+plist_path = runner / "Info.plist"
+plist = plist_path.read_text()
+additions = """	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把你在 Tobey Player 錄製的影片存到相簿</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>把你在 Tobey Player 錄製的影片存到相簿</string>
+</dict>"""
+if "NSPhotoLibraryAddUsageDescription" not in plist:
+    plist = plist.replace("</dict>", additions, 1)
+    plist_path.write_text(plist)
+print("[setup_native] Info.plist 已合併相簿說明")
+print("[setup_native] 完成")

@@ -1,0 +1,28 @@
+name: emby_player
+description: Tobey Player - 一款好看、起播快的 Emby 第三方播放器 (iOS / Android)
+publish_to: 'none'
+version: 1.0.0+1
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  dio: ^5.7.0
+  provider: ^6.1.2
+  media_kit: ^1.1.11          # 基於 mpv, 硬解 + 低緩衝, 起播快
+  media_kit_video: ^1.2.5
+  media_kit_libs_video: ^1.0.5
+  cached_network_image: ^3.4.1
+  flutter_secure_storage: ^9.2.2  # Token 存 Keychain / Keystore
+  shared_preferences: ^2.3.2
+  permission_handler: ^11.3.1
+  gal: ^2.3.0                  # 儲存影片到系統相簿
+  path_provider: ^2.1.4
+  uuid: ^4.5.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+flutter:
+  uses-material-design: true

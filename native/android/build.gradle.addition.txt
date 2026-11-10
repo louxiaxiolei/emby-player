@@ -1,0 +1,7 @@
+// 加到 android/app/build.gradle 的 dependencies { } 裡:
+// ScreenRecordService 用到 androidx.core 的 NotificationCompat / ServiceCompat
+// (Flutter 專案通常已間接帶入, 若編譯說找不到符號再加這行)
+implementation "androidx.core:core-ktx:1.13.1"
+
+// 另外確認 android { defaultConfig { minSdk = 24 } } 以上
+// (media_kit 本身也要求 minSdk 24; MediaProjection 需要 21+, 前景服務類型需要 29+ 的執行期判斷, 程式碼已處理)

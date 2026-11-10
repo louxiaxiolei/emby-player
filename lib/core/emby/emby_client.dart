@@ -1,0 +1,112 @@
+import 'package:dio/dio.dart';
+import 'emby_models.dart';
+
+/// Emby API 客戶端 — 對應官方 Emby Server REST API。
+/// 參考: https://dev.emby.media/reference/RestAPI.html
+class EmbyClient {
+  final EmbyAccount account;
+  late final Dio _dio;
+  static const clientName = 'Tobey Player';
+  static const appVersion = '1.0.0';
+
+  EmbyClient(this.account) {
+    _dio = Dio(BaseOptions(baseUrl: account.serverUrl,
+      connectTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 15)));
+  }
+
+  String get _authHeader =>
+    'MediaBrowser Client="$clientName", Device="${_deviceName()}", DeviceId="${account.deviceId}", Version="$appVersion", Token="${account.accessToken}"';
+  String _deviceName() => 'Phone';
+
+  Options get _opts => Options(headers: {
+    'X-Emby-Authorization': _authHeader,
+    'X-Emby-Token': account.accessToken,
+  });
+
+  /// 登入 (新增帳號時用, 靜態方法, 此時尚無 Token)
+  static Future<EmbyAccount> login({
+    required String serverUrl, required String username, required String password,
+    required String localId, required String deviceId,
+  }) async {
+    final dio = Dio(BaseOptions(baseUrl: serverUrl.replaceAll(RegExp(r'/+$'), '')));
+    final auth = 'MediaBrowser Client="$clientName", Device="Phone", DeviceId="$deviceId", Version="$appVersion"';
+    final res = await dio.post('/Users/AuthenticateByName',
+      data: {'Username': username, 'Pw': password},
+      options: Options(headers: {'X-Emby-Authorization': auth}));
+    final info = await dio.get('/System/Info/Public');
+    return EmbyAccount(
+      id: localId, serverUrl: dio.options.baseUrl,
+      serverName: info.data['ServerName'] ?? serverUrl,
+      username: username, userId: res.data['User']['Id'],
+      accessToken: res.data['AccessToken'], deviceId: deviceId);
+  }
+
+  String imageUrl(String itemId, {String type = 'Primary', int maxWidth = 600, String? tag}) {
+    var u = '${account.serverUrl}/Items/$itemId/Images/$type?maxWidth=$maxWidth&quality=90&api_key=${account.accessToken}';
+    if (tag != null) u += '&tag=$tag';
+    return u;
+  }
+
+  /// 媒體庫列表 (電影庫 / 劇集庫 / 音樂庫...)
+  Future<List<EmbyItem>> getViews() async {
+    final r = await _dio.get('/Users/${account.userId}/Views', options: _opts);
+    return (r.data['Items'] as List).map((e) => EmbyItem.fromJson(e)).toList();
+  }
+
+  /// 繼續觀看 (有播放進度的)
+  Future<List<EmbyItem>> getResume({int limit = 20}) async {
+    final r = await _dio.get('/Users/${account.userId}/Items/Resume',
+      queryParameters: {'Limit': limit, 'Fields': 'Overview,Genres', 'MediaTypes': 'Video'}, options: _opts);
+    return (r.data['Items'] as List).map((e) => EmbyItem.fromJson(e)).toList();
+  }
+
+  /// 最新加入
+  Future<List<EmbyItem>> getLatest({int limit = 20}) async {
+    final r = await _dio.get('/Users/${account.userId}/Items/Latest',
+      queryParameters: {'Limit': limit, 'Fields': 'Overview,Genres'}, options: _opts);
+    return (r.data as List).map((e) => EmbyItem.fromJson(e)).toList();
+  }
+
+  /// 某媒體庫 / 某劇集下的子項, 支援分頁
+  Future<List<EmbyItem>> getItems({String? parentId, String? types, String? search,
+      String sortBy = 'SortName', int startIndex = 0, int limit = 60}) async {
+    final r = await _dio.get('/Users/${account.userId}/Items',
+      queryParameters: {
+        if (parentId != null) 'ParentId': parentId,
+        if (types != null) 'IncludeItemTypes': types,
+        if (search != null && search.isNotEmpty) 'SearchTerm': search,
+        'Recursive': true, 'SortBy': sortBy, 'SortOrder': 'Ascending',
+        'StartIndex': startIndex, 'Limit': limit, 'Fields': 'Overview,Genres',
+      }, options: _opts);
+    return (r.data['Items'] as List).map((e) => EmbyItem.fromJson(e)).toList();
+  }
+
+  Future<EmbyItem> getItem(String id) async {
+    final r = await _dio.get('/Users/${account.userId}/Items/$id', options: _opts);
+    return EmbyItem.fromJson(r.data);
+  }
+  Future<List<EmbyItem>> getSeasons(String seriesId) =>
+      getItems(parentId: seriesId, types: 'Season', sortBy: 'IndexNumber');
+  Future<List<EmbyItem>> getEpisodes(String seriesId, String seasonId) async {
+    final r = await _dio.get('/Shows/$seriesId/Episodes',
+      queryParameters: {'UserId': account.userId, 'SeasonId': seasonId, 'Fields': 'Overview'}, options: _opts);
+    return (r.data['Items'] as List).map((e) => EmbyItem.fromJson(e)).toList();
+  }
+  Future<List<EmbyItem>> getCast(String id) async {
+    final item = await getItem(id);
+    return [item]; // 人員明細在 People 欄位, 詳見 detail_page 的解析
+  }
+
+  // ---- 播放進度回報 (讓其他裝置能接續觀看) ----
+  Future<void> reportStart(String itemId, String playSessionId) => _dio.post('/Sessions/Playing',
+    data: {'ItemId': itemId, 'PlaySessionId': playSessionId, 'CanSeek': true}, options: _opts);
+  Future<void> reportProgress(String itemId, String playSessionId, Duration pos, {bool isPaused = false}) =>
+    _dio.post('/Sessions/Playing/Progress',
+      data: {'ItemId': itemId, 'PlaySessionId': playSessionId,
+        'PositionTicks': pos.inMicroseconds * 10, 'IsPaused': isPaused}, options: _opts);
+  Future<void> reportStopped(String itemId, String playSessionId, Duration pos) =>
+    _dio.post('/Sessions/Playing/Stopped',
+      data: {'ItemId': itemId, 'PlaySessionId': playSessionId,
+        'PositionTicks': pos.inMicroseconds * 10}, options: _opts);
+}

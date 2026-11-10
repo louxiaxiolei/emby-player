@@ -1,0 +1,6 @@
+<!-- 把下面內容合併進 ios/Runner/Info.plist 的 <dict> 裡 -->
+
+<key>NSPhotoLibraryAddUsageDescription</key>
+<string>把你在 Tobey Player 錄製的影片存到相簿</string>
+<key>NSPhotoLibraryUsageDescription</key>
+<string>把你在 Tobey Player 錄製的影片存到相簿</string>

@@ -1,0 +1,15 @@
+<!-- 把下面內容合併進 android/app/src/main/AndroidManifest.xml:
+     uses-permission 放在 <manifest> 直下, service 放在 <application> 內 -->
+
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+<!-- Android 13 以下存影片到相簿用; 13+ 由 Gal 走 MediaStore, 不需要 -->
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+
+<!-- 放在 <application> ... </application> 裡面 -->
+<service
+    android:name=".ScreenRecordService"
+    android:exported="false"
+    android:foregroundServiceType="mediaProjection"/>
