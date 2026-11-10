@@ -1,6 +1,11 @@
+import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:gal/gal.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
 import '../../core/theme/app_theme.dart';
@@ -66,6 +71,88 @@ class _DetailPageState extends State<DetailPage> {
     setState(() => _playedFlag = next);
     try { await client.setPlayed(_item.id, next); }
     catch (_) { if (mounted) setState(() => _playedFlag = !next); }
+  }
+
+  // ---- 下載原片 (原始檔案, 畫質與伺服器上的檔案完全一致) ----
+  bool _downloadBusy = false;
+  String _sanitizeFileName(String name) =>
+      name.replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ').trim();
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 5)));
+  }
+
+  Future<void> _downloadOriginal() async {
+    if (_downloadBusy) return;
+    final client = context.read<AccountController>().client!;
+    final it = _item;
+    var src = _source;
+    src ??= await client.getMediaSourceInfo(it.id);
+    if (!mounted) return;
+    if (src == null) { _snack('讀不到原始檔案資訊, 無法下載'); return; }
+    final info = src;
+    final ext = info.container.isEmpty ? 'mkv' : info.container.toLowerCase();
+    final fileName = '${_sanitizeFileName(it.name)}.$ext';
+    final photoCompatible = ['mp4', 'mov', 'm4v'].contains(ext);
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('下載原片'),
+      content: Text('$fileName\n大小: ${info.sizeText.isEmpty ? '未知' : info.sizeText}\n\n'
+        '${photoCompatible ? '此格式可直接存入相簿。' : '此格式相簿不收, 下載完成後會跳出分享選單, 選「儲存到檔案」即可。'}\n'
+        '這是伺服器上的原始檔案, 畫質與原片完全一致。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('開始下載')),
+      ])) ?? false;
+    if (!confirmed || !mounted) return;
+
+    setState(() => _downloadBusy = true);
+    final cancelToken = CancelToken();
+    final progress = ValueNotifier<(int, int)>((0, info.sizeBytes ?? -1));
+    var dialogOpen = true;
+    showDialog<void>(context: context, barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('正在下載原片'),
+        content: ValueListenableBuilder<(int, int)>(valueListenable: progress, builder: (_, v, __) {
+          final total = v.$2, received = v.$1;
+          return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            LinearProgressIndicator(value: total > 0 ? received / total : null),
+            const SizedBox(height: 10),
+            Text(total > 0
+              ? '${(received / total * 100).toStringAsFixed(1)}% · ${(received / 1000000000).toStringAsFixed(2)} / ${(total / 1000000000).toStringAsFixed(2)} GB'
+              : '已下載 ${(received / 1000000).toStringAsFixed(0)} MB'),
+          ]);
+        }),
+        actions: [TextButton(onPressed: () => cancelToken.cancel(), child: const Text('取消下載'))],
+      )).whenComplete(() => dialogOpen = false);
+    void closeDialog() { if (dialogOpen && mounted) Navigator.of(context).pop(); }
+    try {
+      final dir = await getTemporaryDirectory();
+      final savePath = '${dir.path}/$fileName';
+      await client.downloadOriginal(it.id, savePath,
+        cancelToken: cancelToken,
+        onProgress: (r, t) => progress.value = (r, t));
+      closeDialog();
+      if (!mounted) return;
+      if (photoCompatible) {
+        try { await Gal.requestAccess(toAlbum: true); } catch (_) {}
+        await Gal.putVideo(savePath, album: 'Tobey Player');
+        try { await File(savePath).delete(); } catch (_) {}
+        _snack('原片已存入相簿 (Tobey Player 相簿)');
+      } else {
+        await Share.shareXFiles([XFile(savePath)], subject: fileName);
+        _snack('下載完成: $fileName');
+      }
+    } on DioException catch (e) {
+      closeDialog();
+      _snack(e.type == DioExceptionType.cancel ? '下載已取消' : '下載失敗: ${e.message ?? e.type}');
+    } catch (e) {
+      closeDialog();
+      _snack('處理失敗: $e');
+    } finally {
+      if (mounted) setState(() => _downloadBusy = false);
+    }
   }
 
   String _fmtRuntime(Duration d) {
@@ -160,6 +247,9 @@ class _DetailPageState extends State<DetailPage> {
                 IconButton(tooltip: '標記已看', onPressed: _togglePlayed,
                   icon: Icon(_playedFlag ? Icons.check_circle : Icons.check_circle_outline,
                     color: _playedFlag ? Colors.greenAccent : Colors.white, size: 22)),
+                if (it.type != 'Series') IconButton(tooltip: '下載原片',
+                  onPressed: _downloadBusy ? null : _downloadOriginal,
+                  icon: const Icon(Icons.download_rounded, color: Colors.white, size: 22)),
               ])),
           ])),
         // 續播進度

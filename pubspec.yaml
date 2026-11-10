@@ -1,7 +1,7 @@
 name: emby_player
 description: Tobey Player - 一款好看、起播快的 Emby 第三方播放器 (iOS / Android)
 publish_to: 'none'
-version: 1.0.4+5
+version: 1.0.5+6
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:
@@ -18,6 +18,7 @@ dependencies:
   shared_preferences: ^2.3.2
   permission_handler: ^11.3.1
   gal: ^2.3.0                  # 儲存影片到系統相簿
+  share_plus: 10.1.4           # 下載原片後用系統分享存到「檔案」
   path_provider: ^2.1.4
   uuid: ^4.5.1
 dev_dependencies:

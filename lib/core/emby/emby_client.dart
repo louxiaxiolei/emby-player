@@ -107,6 +107,13 @@ class EmbyClient {
     } catch (_) { return null; }
   }
 
+  /// 下載原始檔案 (位元組不動的原片), 存到 savePath; 支援進度回報與取消
+  Future<void> downloadOriginal(String itemId, String savePath, {
+    void Function(int received, int total)? onProgress, CancelToken? cancelToken,
+  }) => _dio.download(
+    '${account.serverUrl}/Items/$itemId/Download?api_key=${account.accessToken}',
+    savePath, onReceiveProgress: onProgress, cancelToken: cancelToken, options: _opts);
+
   /// 收藏 / 取消收藏
   Future<void> setFavorite(String itemId, bool favorite) async {
     if (favorite) {

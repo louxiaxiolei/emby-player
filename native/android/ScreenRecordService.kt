@@ -122,19 +122,13 @@ class ScreenRecordService : Service() {
 
         outputFile = File(cacheDir, "tobey-${System.currentTimeMillis()}.mp4")
 
-        @Suppress("DEPRECATION")
-        recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
-        recorder?.apply {
-            if (ENABLE_MIC) setAudioSource(MediaRecorder.AudioSource.MIC)
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            if (ENABLE_MIC) setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setVideoEncodingBitRate(8_000_000)
-            setVideoFrameRate(30)
-            setVideoSize(width, height)
-            setOutputFile(outputFile!!.absolutePath)
-            prepare()
+        // 畫質拉滿: 優先 HEVC 30 Mbps, 編碼器不支援時退回 H.264 30 Mbps
+        try {
+            prepareRecorder(MediaRecorder.VideoEncoder.HEVC, width, height)
+        } catch (e: Exception) {
+            try { recorder?.release() } catch (_: Exception) {}
+            recorder = null
+            prepareRecorder(MediaRecorder.VideoEncoder.H264, width, height)
         }
 
         virtualDisplay = projection?.createVirtualDisplay(
@@ -145,6 +139,24 @@ class ScreenRecordService : Service() {
         )
         recorder?.start()
         isRecording = true
+    }
+
+    private fun prepareRecorder(encoder: Int, width: Int, height: Int) {
+        @Suppress("DEPRECATION")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+        rec.apply {
+            if (ENABLE_MIC) setAudioSource(MediaRecorder.AudioSource.MIC)
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setVideoEncoder(encoder)
+            if (ENABLE_MIC) setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            setVideoEncodingBitRate(30_000_000)
+            setVideoFrameRate(30)
+            setVideoSize(width, height)
+            setOutputFile(outputFile!!.absolutePath)
+            prepare()
+        }
+        recorder = rec
     }
 
     /** 停止並清理。錄不到約 1 秒時 stop() 會丟例外, 此時刪檔回 null */

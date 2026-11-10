@@ -115,19 +115,32 @@ final class ScreenRecorder {
             rotationPool = pool
         }
 
-        let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: outW,
-            AVVideoHeightKey: outH,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 8_000_000,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            ],
-        ]
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        videoInput.expectsMediaDataInRealTime = true
-        guard writer.canAdd(videoInput) else { return false }
-        writer.add(videoInput)
+        // 畫質拉滿: 優先 HEVC 30 Mbps (同畫質檔案比 H.264 小, iPhone 都有硬編);
+        // 裝置/writer 不接受時退回 H.264 40 Mbps。
+        func makeVideoInput(codec: AVVideoCodecType, bitRate: Int, profile: String) -> AVAssetWriterInput {
+            let settings: [String: Any] = [
+                AVVideoCodecKey: codec,
+                AVVideoWidthKey: outW,
+                AVVideoHeightKey: outH,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: bitRate,
+                    AVVideoProfileLevelKey: profile,
+                ],
+            ]
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            input.expectsMediaDataInRealTime = true
+            return input
+        }
+        var videoInput = makeVideoInput(codec: .hevc, bitRate: 30_000_000,
+            profile: AVVideoProfileLevelHEVC_Main_AutoLevel)
+        if writer.canAdd(videoInput) {
+            writer.add(videoInput)
+        } else {
+            videoInput = makeVideoInput(codec: .h264, bitRate: 40_000_000,
+                profile: AVVideoProfileLevelH264HighAutoLevel)
+            guard writer.canAdd(videoInput) else { return false }
+            writer.add(videoInput)
+        }
 
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
