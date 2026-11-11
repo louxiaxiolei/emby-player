@@ -41,9 +41,11 @@ class MediaSourceInfo {
   final double? frameRate;
   final String audioText;     // 例: AAC · 5.1聲道 · 英語 (取預設音軌)
   final String subtitleText;  // 例: 繁體中文、簡體中文、英文 · 共3條 (沒有則空字串)
+  final List<MediaStreamDetail> streams; // 全部流明細 (媒體資訊卡片組)
   const MediaSourceInfo({required this.name, required this.container, this.sizeBytes,
     this.bitrate, this.videoWidth, this.videoHeight, this.videoRange = 'SDR',
-    this.videoCodec, this.frameRate, this.audioText = '', this.subtitleText = ''});
+    this.videoCodec, this.frameRate, this.audioText = '', this.subtitleText = '',
+    this.streams = const []});
   String get resolutionText =>
       (videoWidth != null && videoHeight != null) ? '$videoWidth × $videoHeight' : '';
   String get frameRateText =>
@@ -90,7 +92,8 @@ class MediaSourceInfo {
       videoRange: (video?['VideoRange'] as String?) ?? 'SDR',
       videoCodec: (video?['Codec'] as String?)?.toUpperCase(),
       frameRate: ((video?['RealFrameRate'] ?? video?['AverageFrameRate']) as num?)?.toDouble(),
-      audioText: audioText, subtitleText: subtitleText);
+      audioText: audioText, subtitleText: subtitleText,
+      streams: streams.map(MediaStreamDetail.fromJson).toList());
   }
 }
 
@@ -116,6 +119,7 @@ class EmbyItem {
   final int? playbackPositionTicks;
   final bool played;
   final String? collectionType; // movies, tvshows...
+  final DateTime? dateCreated; // 加入媒體庫的時間 (媒體資訊區顯示)
   const EmbyItem({required this.id, required this.name, required this.type,
     this.overview, this.productionYear, this.communityRating, this.criticRating,
     this.officialRating, this.premiereDate, this.productionLocations = const [],
@@ -123,7 +127,7 @@ class EmbyItem {
     this.runTimeTicks,
     this.seriesName, this.indexNumber, this.parentIndexNumber,
     this.primaryImageTags = const {}, this.genres = const [],
-    this.playbackPositionTicks, this.played = false, this.collectionType});
+    this.playbackPositionTicks, this.played = false, this.collectionType, this.dateCreated});
   bool get hasLogo => primaryImageTags.containsKey('Logo');
   Duration? get runtime => runTimeTicks == null ? null : Duration(microseconds: runTimeTicks! ~/ 10);
   Duration get resumePosition => Duration(microseconds: (playbackPositionTicks ?? 0) ~/ 10);
@@ -147,7 +151,50 @@ class EmbyItem {
     genres: ((j['Genres'] as List?) ?? []).map((e) => '$e').toList(),
     playbackPositionTicks: j['UserData']?['PlaybackPositionTicks'],
     played: j['UserData']?['Played'] ?? false,
-    collectionType: j['CollectionType']);
+    collectionType: j['CollectionType'],
+    dateCreated: j['DateCreated'] == null ? null : DateTime.tryParse('${j['DateCreated']}'));
+}
+
+/// 媒體源裡的單條流明細 (媒體資訊卡片組用: 影片/音頻/字幕各一張卡)
+class MediaStreamDetail {
+  final String type; // Video / Audio / Subtitle
+  final String? title;
+  final String? displayTitle;
+  final String? codec;
+  final String? language;
+  final int? channels;
+  final String? channelLayout;
+  final int? sampleRate;
+  final int? bitRate;
+  final int? width;
+  final int? height;
+  final String videoRange;
+  final String? profile;
+  final String? colorSpace;
+  final String? colorPrimaries;
+  final int? bitDepth;
+  final double? frameRate;
+  final bool isDefault;
+  final bool isExternal;
+  const MediaStreamDetail({required this.type, this.title, this.displayTitle, this.codec,
+    this.language, this.channels, this.channelLayout, this.sampleRate, this.bitRate,
+    this.width, this.height, this.videoRange = 'SDR', this.profile, this.colorSpace,
+    this.colorPrimaries, this.bitDepth, this.frameRate,
+    this.isDefault = false, this.isExternal = false});
+  String get bitRateText =>
+    bitRate == null ? '' : '${(bitRate! / 1000000).toStringAsFixed(2)}Mbps';
+  factory MediaStreamDetail.fromJson(Map<String, dynamic> j) => MediaStreamDetail(
+    type: '${j['Type'] ?? ''}',
+    title: j['Title'] as String?, displayTitle: j['DisplayTitle'] as String?,
+    codec: (j['Codec'] as String?)?.toUpperCase(), language: j['Language'] as String?,
+    channels: (j['Channels'] as num?)?.toInt(), channelLayout: j['ChannelLayout'] as String?,
+    sampleRate: (j['SampleRate'] as num?)?.toInt(), bitRate: (j['BitRate'] as num?)?.toInt(),
+    width: (j['Width'] as num?)?.toInt(), height: (j['Height'] as num?)?.toInt(),
+    videoRange: (j['VideoRange'] as String?) ?? 'SDR', profile: j['Profile'] as String?,
+    colorSpace: j['ColorSpace'] as String?, colorPrimaries: j['ColorPrimaries'] as String?,
+    bitDepth: (j['BitDepth'] as num?)?.toInt(),
+    frameRate: ((j['RealFrameRate'] ?? j['AverageFrameRate']) as num?)?.toDouble(),
+    isDefault: j['IsDefault'] == true, isExternal: j['IsExternal'] == true);
 }
 
 class ExternalSubtitle {

@@ -25,6 +25,7 @@ class _DetailPageState extends State<DetailPage> {
   List<EmbyItem> _episodes = [];
   MediaSourceInfo? _source;
   bool _overviewExpanded = false;
+  bool _mediaExpanded = true; // 媒體資訊卡片組展開/收起 (仿參考版式)
   late bool _fav;
   late bool _playedFlag;
 
@@ -291,6 +292,7 @@ class _DetailPageState extends State<DetailPage> {
               child: Text(_source!.qualityLabel,
                 style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13))),
           ])),
+          // 摘要卡 (仿參考): SDR/畫質 + 大小/碼率 + 伺服器 (可直接播放)
           Container(margin: const EdgeInsets.fromLTRB(16, 12, 16, 0), padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(color: Colors.white.withOpacity(0.10), borderRadius: BorderRadius.circular(20)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -306,22 +308,19 @@ class _DetailPageState extends State<DetailPage> {
                 const Spacer(),
                 const Icon(Icons.check_circle, size: 18, color: Colors.greenAccent),
               ]),
-              const SizedBox(height: 12),
-              if (_source!.resolutionText.isNotEmpty)
-                _infoRow('解析度', _source!.resolutionText),
-              if (_source!.videoCodec != null || _source!.frameRateText.isNotEmpty)
-                _infoRow('視訊', [_source!.videoCodec, _source!.frameRateText]
-                  .where((e) => e != null && e.isNotEmpty).join(' · ')),
-              if (_source!.bitrateText.isNotEmpty)
-                _infoRow('碼率', _source!.bitrateText),
-              if (_source!.sizeText.isNotEmpty)
-                _infoRow('大小', _source!.sizeText),
-              if (_source!.audioText.isNotEmpty)
-                _infoRow('音訊', _source!.audioText),
-              if (_source!.subtitleText.isNotEmpty)
-                _infoRow('字幕', _source!.subtitleText),
-              const Padding(padding: EdgeInsets.symmetric(vertical: 8),
-                child: Divider(color: Colors.white12, height: 1)),
+              const SizedBox(height: 8),
+              Row(children: [
+                if (_source!.sizeText.isNotEmpty) ...[
+                  const Icon(Icons.storage_outlined, size: 15, color: Colors.white60),
+                  const SizedBox(width: 4),
+                  Text(_source!.sizeText, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                  const SizedBox(width: 18)],
+                if (_source!.bitrateText.isNotEmpty) ...[
+                  const Icon(Icons.speed_outlined, size: 15, color: Colors.white60),
+                  const SizedBox(width: 4),
+                  Text(_source!.bitrateText, style: const TextStyle(color: Colors.white70, fontSize: 13))],
+              ]),
+              const SizedBox(height: 10),
               Row(children: [
                 const Icon(Icons.play_circle_fill, size: 17, color: Colors.greenAccent),
                 const SizedBox(width: 6),
@@ -331,6 +330,25 @@ class _DetailPageState extends State<DetailPage> {
                 const Text('可直接播放', style: TextStyle(color: Colors.white38, fontSize: 12)),
               ]),
             ])),
+          // 展開/收起切換
+          InkWell(onTap: () => setState(() => _mediaExpanded = !_mediaExpanded),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(_mediaExpanded ? Icons.expand_less : Icons.expand_more, size: 19, color: Colors.white60),
+                const SizedBox(width: 4),
+                Text(_mediaExpanded ? '收起' : '展開媒體資訊',
+                  style: const TextStyle(color: Colors.white60, fontSize: 13.5)),
+              ]))),
+          // 卡片組: 影片 / 音頻 (每軌一張) / 字幕 (全部一張) — 橫滑
+          if (_mediaExpanded && _source!.streams.isNotEmpty)
+            SizedBox(height: 348, child: ListView(scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: _streamCards())),
+          if (_item.dateCreated != null)
+            Padding(padding: const EdgeInsets.only(top: 14), child: Center(child: Text(
+              '加入日期  ${_item.dateCreated!.year}年${_item.dateCreated!.month}月${_item.dateCreated!.day}日 '
+              '${_item.dateCreated!.hour.toString().padLeft(2, '0')}:${_item.dateCreated!.minute.toString().padLeft(2, '0')}',
+              style: const TextStyle(color: Colors.white38, fontSize: 12.5)))),
         ],
         // 劇集
         if (_episodes.isNotEmpty) ...[
@@ -380,6 +398,75 @@ class _DetailPageState extends State<DetailPage> {
     ]));
   }
 
+  Widget _cardRow(String label, String? value) {
+    if (value == null || value.isEmpty) return const SizedBox.shrink();
+    return Padding(padding: const EdgeInsets.symmetric(vertical: 4.5),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(width: 78, child: Text('$label：',
+          style: const TextStyle(color: Colors.white38, fontSize: 13))),
+        Expanded(child: Text(value, style: const TextStyle(color: Colors.white, fontSize: 13))),
+      ]));
+  }
+  Widget _streamCard(IconData icon, String title, List<Widget> rows) => Container(
+    width: 292, margin: const EdgeInsets.only(right: 12), padding: const EdgeInsets.all(15),
+    decoration: BoxDecoration(color: Colors.white.withOpacity(0.08), borderRadius: BorderRadius.circular(18)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [Icon(icon, size: 18, color: Colors.white),
+        const SizedBox(width: 7),
+        Text(title, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold))]),
+      const SizedBox(height: 10),
+      Expanded(child: SingleChildScrollView(child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start, children: rows))),
+    ]));
+  List<Widget> _streamCards() {
+    final streams = _source!.streams;
+    final cards = <Widget>[];
+    final videos = streams.where((s) => s.type == 'Video').toList();
+    if (videos.isNotEmpty) {
+      final v = videos.first;
+      cards.add(_streamCard(Icons.movie_outlined, '影片', [
+        _cardRow('標題', v.displayTitle),
+        _cardRow('解析度', (v.width != null && v.height != null) ? '${v.width}×${v.height}' : null),
+        _cardRow('色彩範圍', v.videoRange),
+        _cardRow('文件大小', _source!.sizeText),
+        _cardRow('碼率', v.bitRateText.isNotEmpty ? v.bitRateText : _source!.bitrateText),
+        _cardRow('幀率', v.frameRate?.toStringAsFixed(1)),
+        _cardRow('編碼', v.codec),
+        _cardRow('配置', v.profile),
+        _cardRow('基色', v.colorPrimaries),
+        _cardRow('色彩空間', v.colorSpace),
+        _cardRow('深度', v.bitDepth == null ? null : '${v.bitDepth}'),
+      ]));
+    }
+    for (final a in streams.where((s) => s.type == 'Audio')) {
+      cards.add(_streamCard(Icons.music_note_outlined, '音頻', [
+        _cardRow('子標題', a.displayTitle),
+        _cardRow('語言', a.language),
+        _cardRow('編碼', a.codec),
+        _cardRow('聲道數', a.channels == null ? null : '${a.channels}'),
+        _cardRow('聲道佈局', a.channelLayout),
+        _cardRow('採樣率', a.sampleRate == null ? null : '${a.sampleRate}'),
+        _cardRow('碼率', a.bitRateText),
+      ]));
+    }
+    final subs = streams.where((s) => s.type == 'Subtitle').toList();
+    if (subs.isNotEmpty) {
+      final rows = <Widget>[];
+      for (var i = 0; i < subs.length; i++) {
+        final s = subs[i];
+        if (i > 0) rows.add(const Padding(padding: EdgeInsets.symmetric(vertical: 7),
+          child: Divider(color: Colors.white12, height: 1)));
+        rows.addAll([
+          _cardRow('標題', s.title),
+          _cardRow('子標題', s.displayTitle),
+          _cardRow('語言', s.language),
+          _cardRow('編碼', s.codec),
+        ]);
+      }
+      cards.add(_streamCard(Icons.subtitles_outlined, '字幕', rows));
+    }
+    return cards;
+  }
   Widget _infoRow(String label, String value) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 3.5),
     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

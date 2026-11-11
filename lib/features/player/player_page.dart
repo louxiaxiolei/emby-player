@@ -173,12 +173,31 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
     final tracks = _subTracks.where((t) => t.id != 'no' && t.id != 'auto').toList();
     if (tracks.isEmpty) return false;
+    // 1) 語言/標題評分: mpv 軌帶語言與標題元數據, 對得上就用它 (最可靠)
+    SubtitleTrack? best; var bestScore = 0;
+    final sl = (s.language ?? '').toLowerCase();
     for (final t in tracks) {
-      if (int.tryParse(t.id) == s.index) { _player.setSubtitleTrack(t); return true; }
+      var score = 0;
+      final tl = (t.language ?? '').toLowerCase();
+      if (tl.isNotEmpty && sl.isNotEmpty) {
+        if (tl == sl) { score += 3; }
+        else if (tl.length >= 2 && sl.length >= 2 && tl.substring(0, 2) == sl.substring(0, 2)) { score += 3; }
+      }
+      final tt = (t.title ?? '').toLowerCase();
+      final sc = (s.codec ?? '').toLowerCase();
+      if (tt.isNotEmpty && sc.isNotEmpty && tt.contains(sc)) score += 1;
+      if (tt.isNotEmpty && tt.length > 2 && s.title.toLowerCase().contains(tt)) score += 1;
+      if (score > bestScore) { bestScore = score; best = t; }
     }
-    final embySubs = _embySubs;
-    final pos = embySubs.indexOf(s);
+    if (best != null && bestScore >= 3) { _player.setSubtitleTrack(best); return true; }
+    // 2) 位置對應: mpv 只列內嵌軌且順序同容器流序 — 用 Emby「內嵌字幕」子集的位置對
+    final embedded = _embySubs.where((e) => !e.isExternal).toList();
+    final pos = embedded.indexOf(s);
     if (pos >= 0 && pos < tracks.length) { _player.setSubtitleTrack(tracks[pos]); return true; }
+    // 3) mpv 全域軌號與 Emby 流序號差一位的情況
+    for (final t in tracks) {
+      if (int.tryParse(t.id) == s.index + 1) { _player.setSubtitleTrack(t); return true; }
+    }
     return false;
   }
   void _showSubtitleSheet() {
@@ -245,17 +264,21 @@ class _PlayerPageState extends State<PlayerPage> {
     if (mounted) setState(() => _subDiag = source.subtitleStreams.isEmpty
       ? '這一集 Emby 沒有回報任何字幕流'
       : '共 ${source.subtitleStreams.length} 條字幕流 (文字型 ${textSubs.length} 條), 自動選擇中…');
-    if (textSubs.isNotEmpty) {
+    final allSubs = source.subtitleStreams;
+    if (allSubs.isNotEmpty) {
       const zh = {'chi', 'zho', 'chs', 'cht', 'zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese'};
       bool isZh(EmbySubtitleStream s) =>
         zh.contains((s.language ?? '').toLowerCase()) ||
         s.title.contains('中') || s.title.contains('繁') || s.title.contains('簡') ||
         s.title.toLowerCase().contains('cht') || s.title.toLowerCase().contains('chs');
-      final pick = textSubs.where((s) => s.isDefault).firstOrNull ??
-        textSubs.where(isZh).firstOrNull;
+      // 預設軌最優先 (不分文字/圖形 — 他的片源預設常是 PGS 中文字幕, 其他播放器就是這樣自動顯示的);
+      // 其次中文字幕 (文字型優先下載路徑, 圖形型走 mpv 內嵌軌)
+      final pick = allSubs.where((s) => s.isDefault).firstOrNull ??
+        textSubs.where(isZh).firstOrNull ??
+        allSubs.where(isZh).firstOrNull;
       if (pick != null && mounted) { _selectEmbySubtitle(pick, silent: true); }
       else if (mounted) setState(() =>
-        _subDiag = '有 ${textSubs.length} 條文字字幕但未標預設/中文, 請在字幕選單手動選 (選單會顯示載入結果)');
+        _subDiag = '有 ${allSubs.length} 條字幕但未標預設/中文, 請在字幕選單手動選 (選單會顯示載入結果)');
     }
     final client = ctrl.client!;
     // 進度回報與播放並行, 不阻塞起播

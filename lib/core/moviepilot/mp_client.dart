@@ -54,6 +54,17 @@ class MpClient {
       .where((s) => s.tmdbId > 0).toList();
   }
 
+  /// 備援演員來源: 媒體詳情的 actors 欄位 (credits 端點空時用)
+  Future<List<MpPerson>> mediaActors(int tmdbId, bool isTv) async {
+    try {
+      final data = await _get('/api/v1/media/tmdb:$tmdbId',
+        query: {'type_name': isTv ? '电视剧' : '电影'});
+      final list = (data as Map)['actors'] as List? ?? const [];
+      return list.map((e) => MpPerson.fromJson(e as Map<String, dynamic>))
+        .where((p) => p.name.isNotEmpty).take(15).toList();
+    } catch (_) { return []; }
+  }
+
   /// 演員陣容: MP 的 TMDB credits 端點 (回傳可能是 List, 或 {cast: [...]})
   Future<List<MpPerson>> credits(int tmdbId, bool isTv) async {
     try {
