@@ -27,8 +27,9 @@ class _PlayerPageState extends State<PlayerPage> {
   List<AudioTrack> _audioTracks = [];
   List<SubtitleTrack> _subTracks = [];
   Track? _currentTrack;
-  List<ExternalSubtitle> _extSubs = [];
-  ExternalSubtitle? _activeExtSub;
+  List<EmbySubtitleStream> _embySubs = [];
+  EmbySubtitleStream? _activeEmbySub;
+  String? _mediaSourceId;
   String _rate = '';
   Timer? _rateTimer;
 
@@ -81,38 +82,82 @@ class _PlayerPageState extends State<PlayerPage> {
         const SizedBox(height: 8),
       ])));
   }
+  /// 選一條 Emby 字幕流: 文字型一律先用 Dio 把內容抓下來 (帶我們的授權/TLS),
+  /// 再以 SubtitleTrack.data 餵給 mpv — 不再讓 mpv 自己去抓網址 (v1.0.6 選了不顯示)。
+  /// 抓取失敗才退備援: 外掛用 DeliveryUrl 直載, 內嵌/圖形字幕改選 mpv 自己的軌。
+  Future<void> _selectEmbySubtitle(EmbySubtitleStream s, {bool silent = false}) async {
+    setState(() => _activeEmbySub = s);
+    if (s.isTextBased && _client != null && _mediaSourceId != null) {
+      try {
+        final text = await _client!.fetchSubtitleText(
+          itemId: widget.item.id, mediaSourceId: _mediaSourceId!, stream: s);
+        if (text.trim().isEmpty) throw Exception('empty');
+        await _player.setSubtitleTrack(
+          SubtitleTrack.data(text, title: s.title, language: s.language));
+        return;
+      } catch (_) { /* 落到備援 */ }
+    }
+    var ok = false;
+    if (s.isExternal && s.deliveryUrl != null) {
+      try {
+        await _player.setSubtitleTrack(
+          SubtitleTrack.uri(s.deliveryUrl!, title: s.title, language: s.language));
+        ok = true;
+      } catch (_) {}
+    }
+    if (!ok) ok = _selectMatchingMpvSubtitle(s);
+    if (!ok && !silent && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('這條字幕載入失敗, 換一條試試')));
+    }
+  }
+  /// 把 Emby 字幕流對應到 mpv 內嵌軌: 先按流序號對 id, 對不上按字幕軌順序對
+  bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
+    final tracks = _subTracks.where((t) => t.id != 'no' && t.id != 'auto').toList();
+    if (tracks.isEmpty) return false;
+    for (final t in tracks) {
+      if (int.tryParse(t.id) == s.index) { _player.setSubtitleTrack(t); return true; }
+    }
+    final embySubs = _embySubs;
+    final pos = embySubs.indexOf(s);
+    if (pos >= 0 && pos < tracks.length) { _player.setSubtitleTrack(tracks[pos]); return true; }
+    return false;
+  }
   void _showSubtitleSheet() {
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
       builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
         ListTile(
-          leading: Icon(_activeExtSub == null && _currentTrack?.subtitle == SubtitleTrack.no()
+          leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
             ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-            color: _activeExtSub == null && _currentTrack?.subtitle == SubtitleTrack.no()
+            color: _activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
               ? AppTheme.accent2 : Colors.white38),
           title: const Text('關閉字幕'),
-          onTap: () { setState(() => _activeExtSub = null);
+          onTap: () { setState(() => _activeEmbySub = null);
             _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); }),
-        ..._subTracks.where((t) => t.id != 'no' && t.id != 'auto').map((t) => ListTile(
-          leading: Icon(_activeExtSub == null && _currentTrack?.subtitle == t
-            ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-            color: _activeExtSub == null && _currentTrack?.subtitle == t ? AppTheme.accent2 : Colors.white38),
-          title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
-          subtitle: Text(t.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
-          onTap: () { setState(() => _activeExtSub = null);
-            _player.setSubtitleTrack(t); Navigator.pop(ctx); })),
-        if (_extSubs.isNotEmpty) ...[
-          const Divider(color: Colors.white12),
-          const ListTile(title: Text('Emby 外掛字幕', style: TextStyle(color: Colors.white54, fontSize: 13))),
-          ..._extSubs.map((s) => ListTile(
-            leading: Icon(_activeExtSub == s ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-              color: _activeExtSub == s ? AppTheme.accent2 : Colors.white38),
+        if (_embySubs.isNotEmpty) ...[
+          ..._embySubs.map((s) => ListTile(
+            leading: Icon(_activeEmbySub == s ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              color: _activeEmbySub == s ? AppTheme.accent2 : Colors.white38),
             title: Text(s.title),
-            subtitle: Text(s.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
-            onTap: () { setState(() => _activeExtSub = s);
-              _player.setSubtitleTrack(SubtitleTrack.uri(s.url, title: s.title, language: s.language));
-              Navigator.pop(ctx); })),
+            subtitle: Text([s.isExternal ? '外掛' : '內嵌', s.language, s.codec]
+                .where((e) => e != null && e.isNotEmpty).join(' · '),
+              style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            onTap: () { Navigator.pop(ctx); _selectEmbySubtitle(s); })),
+        ] else ...[
+          // 沒有 Emby 字幕流資料時 (例如轉碼播放), 退回 mpv 自己的內嵌軌清單
+          ..._subTracks.where((t) => t.id != 'no' && t.id != 'auto').map((t) => ListTile(
+            leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == t
+              ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              color: _activeEmbySub == null && _currentTrack?.subtitle == t ? AppTheme.accent2 : Colors.white38),
+            title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
+            subtitle: Text(t.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            onTap: () { setState(() => _activeEmbySub = null);
+              _player.setSubtitleTrack(t); Navigator.pop(ctx); })),
+          if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty)
+            const ListTile(title: Text('此影片沒有可用的字幕',
+              style: TextStyle(color: Colors.white54))),
         ],
         const SizedBox(height: 8),
       ]))));
@@ -127,9 +172,19 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('demuxer-readahead-secs', '10');
     await platform.setProperty('network-timeout', '10');
     final source = await PlaybackResolver(ctrl.active!).resolve(widget.item.id);
-    if (mounted) setState(() => _extSubs = source.externalSubtitles);
+    if (mounted) setState(() {
+      _embySubs = source.subtitleStreams; _mediaSourceId = source.mediaSourceId; });
     await _player.open(Media(source.url,
       start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
+    // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
+    // 其次第一條中文字幕; 只自動開文字型, 選不到就不強開
+    final textSubs = source.subtitleStreams.where((s) => s.isTextBased).toList();
+    if (textSubs.isNotEmpty) {
+      const zh = {'chi', 'zho', 'chs', 'cht', 'zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese'};
+      final pick = textSubs.where((s) => s.isDefault).firstOrNull ??
+        textSubs.where((s) => zh.contains((s.language ?? '').toLowerCase())).firstOrNull;
+      if (pick != null && mounted) _selectEmbySubtitle(pick, silent: true);
+    }
     final client = ctrl.client!;
     // 進度回報與播放並行, 不阻塞起播
     unawaited(client.reportStart(widget.item.id, '').catchError((_) {}));

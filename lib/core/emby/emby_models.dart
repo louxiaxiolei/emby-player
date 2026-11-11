@@ -126,10 +126,33 @@ class ExternalSubtitle {
   const ExternalSubtitle({required this.url, required this.title, this.language});
 }
 
+/// Emby 媒體源裡的一條字幕流 (內嵌與外掛統一處理)。
+/// 文字型字幕一律走 Emby 的 Subtitles 端點下載內容再餵給播放器,
+/// 不再把網址丟給 mpv 自己抓 (抓取失敗會靜默無字幕, v1.0.6 的教訓)。
+class EmbySubtitleStream {
+  final int index;               // Emby MediaStream.Index (容器流序號)
+  final String title;            // DisplayTitle
+  final String? language;
+  final String? codec;
+  final bool isExternal;
+  final bool isDefault;
+  final String? deliveryUrl;     // 已補成絕對網址 (含 api_key), 可能為 null
+  const EmbySubtitleStream({required this.index, required this.title, this.language,
+    this.codec, required this.isExternal, required this.isDefault, this.deliveryUrl});
+  /// PGS / VobSub 等圖形字幕沒辦法走文字下載路徑, 只能交回 mpv 內嵌軌選取
+  bool get isTextBased {
+    final c = (codec ?? '').toLowerCase();
+    return !{'pgssub', 'dvdsub', 'vobsub', 'hdmv_pgs_subtitle', 'dvb_subtitle', 'xsub'}.contains(c);
+  }
+}
+
 class PlaySource {
   final String url; final bool isDirectPlay; final String container;
+  final String mediaSourceId;
   final List<Map<String, dynamic>> mediaStreams;
   final List<ExternalSubtitle> externalSubtitles;
+  final List<EmbySubtitleStream> subtitleStreams;
   const PlaySource({required this.url, required this.isDirectPlay, required this.container,
-    required this.mediaStreams, this.externalSubtitles = const []});
+    required this.mediaSourceId, required this.mediaStreams,
+    this.externalSubtitles = const [], this.subtitleStreams = const []});
 }

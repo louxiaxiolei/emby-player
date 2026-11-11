@@ -49,20 +49,35 @@ class PlaybackResolver {
       url = '${account.serverUrl}${ms['TranscodingUrl']}&api_key=${account.accessToken}';
       direct = false;
     }
-    // Emby 外掛字幕 (DeliveryMethod=External 的字幕流有獨立網址, 播放器可直接載入切換)
-    final extSubs = ((ms['MediaStreams'] as List?) ?? [])
-      .where((s) => s['Type'] == 'Subtitle' && s['DeliveryMethod'] == 'External' && s['DeliveryUrl'] != null)
-      .map((s) {
-        var u = '${s['DeliveryUrl']}';
-        if (!u.startsWith('http')) u = '${account.serverUrl}$u';
-        if (!u.contains('api_key')) u += '${u.contains('?') ? '&' : '?'}api_key=${account.accessToken}';
-        return ExternalSubtitle(url: u,
-          title: (s['DisplayTitle'] as String?) ?? (s['Language'] as String?) ?? '外掛字幕',
-          language: s['Language'] as String?);
-      }).toList();
+    // 字幕流: 內嵌與外掛全部收進來統一處理 (播放頁選字幕時走 Emby 端點下載內容,
+    // 不再把網址丟給 mpv 自己抓 — v1.0.6 實測選了不顯示)
+    String? absUrl(dynamic raw) {
+      if (raw == null) return null;
+      var u = '$raw';
+      if (!u.startsWith('http')) u = '${account.serverUrl}$u';
+      if (!u.contains('api_key')) u += '${u.contains('?') ? '&' : '?'}api_key=${account.accessToken}';
+      return u;
+    }
+    final allStreams = ((ms['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>();
+    final subStreams = allStreams
+      .where((s) => s['Type'] == 'Subtitle')
+      .map((s) => EmbySubtitleStream(
+        index: (s['Index'] as num?)?.toInt() ?? -1,
+        title: (s['DisplayTitle'] as String?) ?? (s['Language'] as String?) ?? '字幕',
+        language: s['Language'] as String?,
+        codec: s['Codec'] as String?,
+        isExternal: s['IsExternal'] == true || s['DeliveryMethod'] == 'External',
+        isDefault: s['IsDefault'] == true,
+        deliveryUrl: absUrl(s['DeliveryUrl'])))
+      .toList();
+    final extSubs = subStreams
+      .where((s) => s.isExternal && s.deliveryUrl != null)
+      .map((s) => ExternalSubtitle(url: s.deliveryUrl!, title: s.title, language: s.language))
+      .toList();
     final src = PlaySource(url: url, isDirectPlay: direct, container: '${ms['Container']}',
-      mediaStreams: ((ms['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>(),
-      externalSubtitles: extSubs);
+      mediaSourceId: '${ms['Id']}',
+      mediaStreams: allStreams,
+      externalSubtitles: extSubs, subtitleStreams: subStreams);
     _cache[itemId] = (DateTime.now(), src);
     return src;
   }

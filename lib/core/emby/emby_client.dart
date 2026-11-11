@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'emby_models.dart';
 
@@ -113,6 +114,30 @@ class EmbyClient {
   }) => _dio.download(
     '${account.serverUrl}/Items/$itemId/Download?api_key=${account.accessToken}',
     savePath, onReceiveProgress: onProgress, cancelToken: cancelToken, options: _opts);
+
+  /// 抓一條字幕流的文字內容 (內嵌/外掛都走 Emby 的 Subtitles 端點, 伺服器端抽取)。
+  /// 優先用 PlaybackInfo 給的 DeliveryUrl; 沒有時按 codec 組 Stream.{fmt} 端點。
+  /// 回傳純文字 (SRT/ASS/VTT 原格式), 丟例外表示抓取失敗, 由呼叫端走備援路徑。
+  Future<String> fetchSubtitleText({
+    required String itemId, required String mediaSourceId,
+    required EmbySubtitleStream stream,
+  }) async {
+    var url = stream.deliveryUrl;
+    if (url == null) {
+      const fmtMap = {'subrip': 'srt', 'srt': 'srt', 'ass': 'ass', 'ssa': 'ssa',
+        'webvtt': 'vtt', 'vtt': 'vtt', 'mov_text': 'srt', 'text': 'srt'};
+      final fmt = fmtMap[(stream.codec ?? '').toLowerCase()] ?? 'srt';
+      url = '${account.serverUrl}/Videos/$itemId/$mediaSourceId/Subtitles/${stream.index}'
+        '/Stream.$fmt?api_key=${account.accessToken}';
+    }
+    final r = await _dio.get<List<int>>(url,
+      options: _opts.copyWith(responseType: ResponseType.bytes));
+    final bytes = r.data ?? const <int>[];
+    if (bytes.isEmpty) throw Exception('字幕內容是空的');
+    var text = utf8.decode(bytes, allowMalformed: true);
+    if (text.startsWith('\uFEFF')) text = text.substring(1); // 去 BOM
+    return text;
+  }
 
   /// 收藏 / 取消收藏
   Future<void> setFavorite(String itemId, bool favorite) async {
