@@ -73,4 +73,24 @@ with open(plist_path, "rb") as f:
 assert check.get("NSPhotoLibraryAddUsageDescription") == desc, "Info.plist 合併驗證失敗"
 assert check.get("NSPhotoLibraryUsageDescription") == desc, "Info.plist 合併驗證失敗"
 print("[setup_native] Info.plist 已合併相簿說明 (頂層鍵驗證通過)")
+
+# ---------- App 圖標 ----------
+# ios/ 與 android/ 是 flutter create 現場生成的, 圖標切片的耐久副本放 native/appicon/,
+# 這裡整樹覆蓋進生成結果 (iOS AppIcon.appiconset + Android mipmap-*)
+icon_root = native / "appicon"
+ios_icons_src = icon_root / "ios/Runner/Assets.xcassets/AppIcon.appiconset"
+ios_icons_dst = runner / "Assets.xcassets/AppIcon.appiconset"
+if ios_icons_src.exists() and ios_icons_dst.parent.exists():
+    if ios_icons_dst.exists(): shutil.rmtree(ios_icons_dst)
+    shutil.copytree(ios_icons_src, ios_icons_dst)
+    print("[setup_native] iOS AppIcon 已覆蓋")
+android_res_src = icon_root / "android/app/src/main/res"
+android_res_dst = root / "android/app/src/main/res"
+if android_res_src.exists() and android_res_dst.exists():
+    for density_dir in android_res_src.iterdir():
+        target = android_res_dst / density_dir.name
+        target.mkdir(parents=True, exist_ok=True)
+        for f in density_dir.iterdir():
+            shutil.copy(f, target / f.name)
+    print("[setup_native] Android ic_launcher 已覆蓋")
 print("[setup_native] 完成")

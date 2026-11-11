@@ -30,6 +30,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Track? _currentTrack;
   List<EmbySubtitleStream> _embySubs = [];
   EmbySubtitleStream? _activeEmbySub;
+  EmbySubtitleStream? _pendingMpvSub; // 已選但等 mpv 軌道清單就緒才對軌的內嵌字幕
   String? _mediaSourceId;
   // 字幕自渲染 (不走 mpv 字幕渲染): 解析後的時間軸 + 當前應顯示的文字
   List<SubCue> _cues = const [];
@@ -55,8 +56,19 @@ class _PlayerPageState extends State<PlayerPage> {
     // 起播加速: mpv 低延遲設定 — 小初始緩衝先出畫面, 背景再續填
     _player = Player(configuration: const PlayerConfiguration(bufferSize: 32 * 1024 * 1024));
     _vc = VideoController(_player);
-    _player.stream.tracks.listen((t) { if (mounted) setState(() {
-      _audioTracks = t.audio; _subTracks = t.subtitle; }); });
+    _player.stream.tracks.listen((t) {
+      if (!mounted) return;
+      setState(() { _audioTracks = t.audio; _subTracks = t.subtitle; });
+      // 軌道清單剛到齊: 補套用先前選好的內嵌字幕 (起播當下軌道還沒載入, 直接對軌會失敗)
+      final pending = _pendingMpvSub;
+      if (pending != null && t.subtitle.isNotEmpty) {
+        if (_selectMatchingMpvSubtitle(pending)) {
+          _pendingMpvSub = null;
+          setState(() { _cues = const []; _subText = '';
+            _subDiag = '已套用內嵌字幕: ${pending.title} (軌道就緒後對上)'; });
+        }
+      }
+    });
     _player.stream.track.listen((t) { if (mounted) setState(() => _currentTrack = t); });
     _player.stream.position.listen((p) {
       if (!mounted) return;
@@ -143,6 +155,7 @@ class _PlayerPageState extends State<PlayerPage> {
         for (final c in cands) {
           final cues = parseSubtitles(c.text);
           if (cues.isNotEmpty) {
+            _pendingMpvSub = null;
             await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
             if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos);
               _subDiag = '已載入 (${c.label}): 共 ${cues.length} 條'; });
@@ -158,7 +171,25 @@ class _PlayerPageState extends State<PlayerPage> {
       setState(() => _subDiag = '圖形字幕或缺少來源資訊, 改走播放器內嵌軌');
     }
     var ok = false;
-    if (!s.isExternal || !s.isTextBased) ok = _selectMatchingMpvSubtitle(s);
+    if (!s.isExternal || !s.isTextBased) {
+      if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty) {
+        // mpv 軌道清單還沒到 (起播瞬間): 先記下, 軌道一到由 tracks 監聽補套用;
+        // 另外 2.5 秒後再補試一次 (避免監聽沒觸發)
+        _pendingMpvSub = s;
+        if (mounted) setState(() =>
+          _subDiag = '已選「${s.title}」, 等播放器軌道就緒後自動套用…');
+        Future.delayed(const Duration(milliseconds: 2500), () {
+          if (mounted && _pendingMpvSub == s &&
+              _selectMatchingMpvSubtitle(s)) {
+            _pendingMpvSub = null;
+            setState(() { _cues = const []; _subText = '';
+              _subDiag = '已套用內嵌字幕: ${s.title}'; });
+          }
+        });
+        return;
+      }
+      ok = _selectMatchingMpvSubtitle(s);
+    }
     if (ok) { if (mounted) setState(() { _cues = const []; _subText = '';
       _subDiag = '改用播放器內嵌字幕軌顯示'; }); }
     if (!ok && !silent && mounted) {
@@ -166,6 +197,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
   void _clearSubtitles() {
+    _pendingMpvSub = null;
     setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
     _player.setSubtitleTrack(SubtitleTrack.no());
   }

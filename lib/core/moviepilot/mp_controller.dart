@@ -17,8 +17,9 @@ class MpController extends ChangeNotifier {
   MpClient? get client => _client;
 
   Set<int> get subscribedTmdbIds => subscriptions.map((s) => s.tmdbId).toSet();
-  List<MpSubscription> subsOf(int tmdbId) =>
-    subscriptions.where((s) => s.tmdbId == tmdbId).toList();
+  bool isSubscribed(MpMedia m) => subscriptions.any((s) => s.matches(m));
+  List<MpSubscription> subsOfMedia(MpMedia m) =>
+    subscriptions.where((s) => s.matches(m)).toList();
 
   Future<void> init() async {
     final raw = await _secure.read(key: _key);
@@ -59,9 +60,9 @@ class MpController extends ChangeNotifier {
     if (ok) await refreshSubscriptions();
     return ok;
   }
-  Future<bool> unsubscribe(int tmdbId, {int? season}) async {
+  Future<bool> unsubscribe(String mediaKey, {int? season}) async {
     if (_client == null) return false;
-    final ok = await _client!.unsubscribe(tmdbId, season: season);
+    final ok = await _client!.unsubscribe(mediaKey, season: season);
     if (ok) await refreshSubscriptions();
     return ok;
   }

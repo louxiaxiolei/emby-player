@@ -18,8 +18,8 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
     super.initState();
     final mp = context.read<MpController>();
     () async {
-      var c = await mp.client?.credits(m.tmdbId, m.isTv) ?? const <MpPerson>[];
-      if (c.isEmpty) c = await mp.client?.mediaActors(m.tmdbId, m.isTv) ?? const [];
+      var c = await mp.client?.creditsFor(m) ?? const <MpPerson>[];
+      if (c.isEmpty) c = await mp.client?.mediaActors(m) ?? const [];
       if (mounted && c.isNotEmpty) setState(() => _cast = c);
     }().catchError((_) {});
   }
@@ -28,7 +28,7 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
     final mp = context.read<MpController>();
     int? season;
     if (m.isTv) {
-      final seasons = await mp.client!.tvSeasons(m.tmdbId);
+      final seasons = await mp.client!.tvSeasons(m);
       if (!mounted) return;
       if (seasons.length > 1) {
         season = await showDialog<int>(context: context, builder: (ctx) => SimpleDialog(
@@ -59,7 +59,7 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
     if (yes != true) return;
     setState(() => _busy = true);
     try {
-      final ok = await context.read<MpController>().unsubscribe(m.tmdbId, season: sub.season);
+      final ok = await context.read<MpController>().unsubscribe(m.mediaKey, season: sub.season);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(ok ? '已取消訂閱' : '取消失敗')));
     } catch (e) {
@@ -72,7 +72,7 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
 
   @override Widget build(BuildContext context) {
     final mp = context.watch<MpController>();
-    final subs = mp.subsOf(m.tmdbId);
+    final subs = mp.subsOfMedia(m);
     return Scaffold(backgroundColor: const Color(0xFF0B0E1A),
       body: CustomScrollView(slivers: [
         SliverAppBar(expandedHeight: 240, pinned: true,

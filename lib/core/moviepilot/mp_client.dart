@@ -42,11 +42,24 @@ class MpClient {
   }
   List<MpMedia> _mediaList(dynamic data) =>
     ((data as List?) ?? []).map((e) => MpMedia.fromJson(e as Map<String, dynamic>))
-      .where((m) => m.tmdbId > 0 && m.title.isNotEmpty).toList();
+      .where((m) => m.hasId && m.title.isNotEmpty).toList();
 
-  Future<List<MpMedia>> trending() async => _mediaList(await _get('/api/v1/recommend/tmdb_trending', query: {'page': 1}));
-  Future<List<MpMedia>> hotMovies() async => _mediaList(await _get('/api/v1/recommend/tmdb_movies', query: {'page': 1}));
-  Future<List<MpMedia>> hotTvs() async => _mediaList(await _get('/api/v1/recommend/tmdb_tvs', query: {'page': 1}));
+  /// 發現來源 (對應 MP 的 recommend 端點): trending/tmdbMovies/tmdbTvs/doubanMovies/doubanTvs
+  Future<List<MpMedia>> recommendList(String source, int page) async {
+    final path = switch (source) {
+      'tmdbMovies' => '/api/v1/recommend/tmdb_movies',
+      'tmdbTvs' => '/api/v1/recommend/tmdb_tvs',
+      'doubanMovies' => '/api/v1/recommend/douban_movie_hot',
+      'doubanTvs' => '/api/v1/recommend/douban_tv_hot',
+      _ => '/api/v1/recommend/tmdb_trending',
+    };
+    final query = <String, dynamic>{'page': page};
+    if (source.startsWith('douban')) query['count'] = 20;
+    return _mediaList(await _get(path, query: query));
+  }
+  Future<List<MpMedia>> trending() => recommendList('trending', 1);
+  Future<List<MpMedia>> hotMovies() => recommendList('tmdbMovies', 1);
+  Future<List<MpMedia>> hotTvs() => recommendList('tmdbTvs', 1);
 
   Future<List<MpSubscription>> subscriptions() async {
     final data = await _get('/api/v1/subscribe/');
@@ -55,20 +68,23 @@ class MpClient {
   }
 
   /// 備援演員來源: 媒體詳情的 actors 欄位 (credits 端點空時用)
-  Future<List<MpPerson>> mediaActors(int tmdbId, bool isTv) async {
+  Future<List<MpPerson>> mediaActors(MpMedia m) async {
     try {
-      final data = await _get('/api/v1/media/tmdb:$tmdbId',
-        query: {'type_name': isTv ? '电视剧' : '电影'});
+      final data = await _get('/api/v1/media/${m.mediaKey}',
+        query: {'type_name': m.isTv ? '电视剧' : '电影'});
       final list = (data as Map)['actors'] as List? ?? const [];
       return list.map((e) => MpPerson.fromJson(e as Map<String, dynamic>))
         .where((p) => p.name.isNotEmpty).take(15).toList();
     } catch (_) { return []; }
   }
 
-  /// 演員陣容: MP 的 TMDB credits 端點 (回傳可能是 List, 或 {cast: [...]})
-  Future<List<MpPerson>> credits(int tmdbId, bool isTv) async {
+  /// 演員陣容: TMDB/豆瓣各自的 credits 端點 (回傳可能是 List, 或 {cast: [...]})
+  Future<List<MpPerson>> creditsFor(MpMedia m) async {
     try {
-      final data = await _get('/api/v1/tmdb/credits/$tmdbId/${isTv ? 'tv' : 'movie'}');
+      final path = m.isDouban
+        ? '/api/v1/douban/credits/${m.doubanId}/${m.isTv ? 'tv' : 'movie'}'
+        : '/api/v1/tmdb/credits/${m.tmdbId}/${m.isTv ? 'tv' : 'movie'}';
+      final data = await _get(path);
       final list = data is List ? data
         : (data is Map ? (data['cast'] as List?) ?? [] : const []);
       return list.map((e) => MpPerson.fromJson(e as Map<String, dynamic>))
@@ -77,9 +93,9 @@ class MpClient {
   }
 
   /// 電視劇的季數 (訂閱選季用): 詳情的 season_info 是 {季號: 集數}
-  Future<List<int>> tvSeasons(int tmdbId) async {
+  Future<List<int>> tvSeasons(MpMedia m) async {
     try {
-      final data = await _get('/api/v1/media/tmdb:$tmdbId', query: {'type_name': '电视剧'});
+      final data = await _get('/api/v1/media/${m.mediaKey}', query: {'type_name': '电视剧'});
       final info = (data as Map)['season_info'] as Map?;
       if (info == null) return [1];
       final seasons = info.keys.map((k) => int.tryParse('$k') ?? 0).where((s) => s > 0).toList()..sort();
@@ -87,25 +103,24 @@ class MpClient {
     } catch (_) { return [1]; }
   }
 
+  Map<String, dynamic> _subscribeBody(MpMedia m, int? season) => {
+    'name': m.title,
+    'type': m.isTv ? '电视剧' : '电影',
+    if (m.isDouban) 'doubanid': m.doubanId else 'tmdbid': m.tmdbId,
+    if (m.year != null) 'year': m.year,
+    if (m.isTv && season != null) 'season': season,
+  };
   Future<bool> subscribe(MpMedia m, {int? season}) async {
     try {
-      final res = await _dio.post('/api/v1/subscribe/', data: {
-        'name': m.title,
-        'type': m.isTv ? '电视剧' : '电影',
-        'tmdbid': m.tmdbId,
-        if (m.year != null) 'year': m.year,
-        if (m.isTv && season != null) 'season': season,
-      }, options: await _auth());
+      final res = await _dio.post('/api/v1/subscribe/',
+        data: _subscribeBody(m, season), options: await _auth());
       final d = res.data;
       return d is Map ? d['success'] == true : res.statusCode == 200;
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
         _jwt = null; // 重登後重試一次
-        final res = await _dio.post('/api/v1/subscribe/', data: {
-          'name': m.title, 'type': m.isTv ? '电视剧' : '电影', 'tmdbid': m.tmdbId,
-          if (m.year != null) 'year': m.year,
-          if (m.isTv && season != null) 'season': season,
-        }, options: await _auth());
+        final res = await _dio.post('/api/v1/subscribe/',
+          data: _subscribeBody(m, season), options: await _auth());
         final d = res.data;
         return d is Map ? d['success'] == true : res.statusCode == 200;
       }
@@ -113,16 +128,16 @@ class MpClient {
     }
   }
 
-  Future<bool> unsubscribe(int tmdbId, {int? season}) async {
+  Future<bool> unsubscribe(String mediaKey, {int? season}) async {
     try {
-      final res = await _dio.delete('/api/v1/subscribe/media/tmdb:$tmdbId',
+      final res = await _dio.delete('/api/v1/subscribe/media/$mediaKey',
         queryParameters: {if (season != null) 'season': season}, options: await _auth());
       final d = res.data;
       return d is Map ? d['success'] == true : res.statusCode == 200;
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
         _jwt = null;
-        final res = await _dio.delete('/api/v1/subscribe/media/tmdb:$tmdbId',
+        final res = await _dio.delete('/api/v1/subscribe/media/$mediaKey',
           queryParameters: {if (season != null) 'season': season}, options: await _auth());
         final d = res.data;
         return d is Map ? d['success'] == true : res.statusCode == 200;

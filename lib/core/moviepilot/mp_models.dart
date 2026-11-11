@@ -21,6 +21,7 @@ const mpGenreNames = <int, String>{
 /// 發現頁的一條媒體 (來自 MP 的 recommend/discover, 本質是 TMDB 資料)
 class MpMedia {
   final int tmdbId;
+  final String? doubanId;
   final String title;
   final String? year;
   final bool isTv;
@@ -29,16 +30,23 @@ class MpMedia {
   final double? voteAverage;
   final String overview;
   final String genresText;
-  const MpMedia({required this.tmdbId, required this.title, this.year, required this.isTv,
+  const MpMedia({required this.tmdbId, this.doubanId, required this.title, this.year, required this.isTv,
     this.posterUrl, this.backdropUrl, this.voteAverage, this.overview = '', this.genresText = ''});
   String get typeLabel => isTv ? '電視劇' : '電影';
+  bool get isDouban => tmdbId == 0 && doubanId != null;
+  /// MP 的媒體身份字串: tmdb:123 / douban:456 (API 路徑與訂閱比對都用它)
+  String get mediaKey => isDouban ? 'douban:$doubanId' : 'tmdb:$tmdbId';
+  bool get hasId => tmdbId > 0 || (doubanId != null && doubanId!.isNotEmpty);
   factory MpMedia.fromJson(Map<String, dynamic> j) {
     final t = '${j['type'] ?? ''}';
     final isTv = t.contains('電視') || t.contains('电视') || t.toUpperCase().contains('TV');
     final genres = ((j['genre_ids'] as List?) ?? [])
       .map((e) => mpGenreNames[(e as num).toInt()]).where((e) => e != null).join(' / ');
+    var dbId = (j['douban_id'] ?? j['doubanid'])?.toString();
+    if (dbId == null || dbId.isEmpty || dbId == '0' || dbId == 'null') dbId = null;
     return MpMedia(
       tmdbId: ((j['tmdb_id'] ?? j['tmdbid']) as num?)?.toInt() ?? 0,
+      doubanId: dbId,
       title: (j['title'] as String?) ?? (j['name'] as String?) ?? '',
       year: j['year']?.toString(),
       isTv: isTv,
@@ -71,17 +79,24 @@ class MpPerson {
 class MpSubscription {
   final int id;
   final int tmdbId;
+  final String? doubanId;
   final String name;
   final bool isTv;
   final int? season;
   final String state; // R 進行中 / S 暫停 / C 已完成 (MP 的狀態碼)
-  const MpSubscription({required this.id, required this.tmdbId, required this.name,
+  const MpSubscription({required this.id, required this.tmdbId, this.doubanId, required this.name,
     required this.isTv, this.season, this.state = ''});
+  bool matches(MpMedia m) => m.isDouban
+    ? (doubanId != null && doubanId == m.doubanId)
+    : (tmdbId > 0 && tmdbId == m.tmdbId);
   factory MpSubscription.fromJson(Map<String, dynamic> j) {
     final t = '${j['type'] ?? ''}';
+    var dbId = (j['doubanid'] ?? j['douban_id'])?.toString();
+    if (dbId == null || dbId.isEmpty || dbId == '0' || dbId == 'null') dbId = null;
     return MpSubscription(
       id: ((j['id']) as num?)?.toInt() ?? 0,
       tmdbId: ((j['tmdbid'] ?? j['tmdb_id']) as num?)?.toInt() ?? 0,
+      doubanId: dbId,
       name: (j['name'] as String?) ?? '',
       isTv: t.contains('電視') || t.contains('电视') || t.toUpperCase().contains('TV'),
       season: (j['season'] as num?)?.toInt(),

@@ -5,6 +5,7 @@ import '../../core/moviepilot/mp_controller.dart';
 import '../../core/moviepilot/mp_models.dart';
 import '../../core/theme/app_theme.dart';
 import 'discover_detail_page.dart';
+import 'discover_more_page.dart';
 import 'mp_connect_dialog.dart';
 
 /// 發現頁 (仿 Mark 參考圖): 本週趨勢 / 正在熱映 / 正在播出 三排,
@@ -19,7 +20,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _load() {
     final mp = context.read<MpController>();
     if (mp.client == null) return;
-    _future = Future.wait([mp.client!.trending(), mp.client!.hotMovies(), mp.client!.hotTvs()]);
+    _future = Future.wait([
+      mp.client!.recommendList('trending', 1),
+      mp.client!.recommendList('tmdbMovies', 1),
+      mp.client!.recommendList('tmdbTvs', 1),
+      mp.client!.recommendList('doubanMovies', 1),
+      mp.client!.recommendList('doubanTvs', 1),
+    ]);
     mp.refreshSubscriptions();
   }
   Future<void> _refresh() async {
@@ -62,22 +69,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 style: const TextStyle(color: Colors.white54, height: 1.6)))]);
           }
           final data = snap.data!;
-          final subscribed = mp.subscribedTmdbIds;
           return ListView(children: [
-            if (data[0].isNotEmpty) _shelf('本週趨勢', data[0].take(12).map((m) =>
-              _wideCard(m, subscribed.contains(m.tmdbId))).toList(), height: 168),
-            if (data[1].isNotEmpty) _shelf('正在熱映', data[1].take(15).map((m) =>
-              _posterCard(m, subscribed.contains(m.tmdbId))).toList(), height: 205),
-            if (data[2].isNotEmpty) _shelf('正在播出', data[2].take(15).map((m) =>
-              _posterCard(m, subscribed.contains(m.tmdbId))).toList(), height: 205),
+            if (data[0].isNotEmpty) _shelf('本週趨勢', 'trending', data[0].take(12).map((m) =>
+              _wideCard(m, mp.isSubscribed(m))).toList(), height: 168),
+            if (data[1].isNotEmpty) _shelf('TMDB 熱門電影', 'tmdbMovies', data[1].take(15).map((m) =>
+              _posterCard(m, mp.isSubscribed(m))).toList(), height: 205),
+            if (data[2].isNotEmpty) _shelf('TMDB 熱門劇集', 'tmdbTvs', data[2].take(15).map((m) =>
+              _posterCard(m, mp.isSubscribed(m))).toList(), height: 205),
+            if (data[3].isNotEmpty) _shelf('豆瓣熱門電影', 'doubanMovies', data[3].take(15).map((m) =>
+              _posterCard(m, mp.isSubscribed(m))).toList(), height: 205),
+            if (data[4].isNotEmpty) _shelf('豆瓣熱門電視', 'doubanTvs', data[4].take(15).map((m) =>
+              _posterCard(m, mp.isSubscribed(m))).toList(), height: 205),
             const SizedBox(height: 24),
           ]);
         })));
   }
-  Widget _shelf(String title, List<Widget> children, {required double height}) =>
+  Widget _shelf(String title, String source, List<Widget> children, {required double height}) =>
     Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
-        child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+      Padding(padding: const EdgeInsets.fromLTRB(16, 14, 8, 10), child: Row(children: [
+        Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const Spacer(),
+        TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => DiscoverMorePage(source: source, title: title))),
+          child: const Row(mainAxisSize: MainAxisSize.min, children: [
+            Text('更多', style: TextStyle(color: Colors.white54, fontSize: 13)),
+            Icon(Icons.chevron_right, size: 17, color: Colors.white54),
+          ])),
+      ])),
       SizedBox(height: height, child: ListView.separated(scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: children.length, separatorBuilder: (_, __) => const SizedBox(width: 12),
