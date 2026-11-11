@@ -36,6 +36,18 @@ class _PlayerPageState extends State<PlayerPage> {
   List<SubCue> _cues = const [];
   String _subText = '';
   String _subDiag = '字幕尚未載入'; // 診斷訊息: 顯示在字幕選單頂部, 失敗不再靜默
+  String _embyInv = ''; // Emby 字幕流清單 (診斷用)
+  String _mpvInv = '';  // mpv 實際軌道清單 (診斷用)
+  String? _subBanner;   // 起播後短暫顯示的字幕狀態橫幅 (不用開選單也看得到結果)
+  Timer? _bannerTimer;
+  void _showSubBanner(String text) {
+    if (!mounted) return;
+    setState(() => _subBanner = text);
+    _bannerTimer?.cancel();
+    _bannerTimer = Timer(const Duration(seconds: 7), () {
+      if (mounted) setState(() => _subBanner = null);
+    });
+  }
   // 自訂控制層狀態
   Duration _pos = Duration.zero;
   Duration _dur = Duration.zero;
@@ -59,6 +71,11 @@ class _PlayerPageState extends State<PlayerPage> {
     _player.stream.tracks.listen((t) {
       if (!mounted) return;
       setState(() { _audioTracks = t.audio; _subTracks = t.subtitle; });
+      if (t.subtitle.isNotEmpty) {
+        final inv = t.subtitle.where((x) => x.id != 'no' && x.id != 'auto')
+          .map((x) => '${x.id}:${x.language ?? '?'}:${x.title ?? ''}').join(' | ');
+        if (inv != _mpvInv && mounted) setState(() => _mpvInv = inv);
+      }
       // 軌道清單剛到齊: 補套用先前選好的內嵌字幕 (起播當下軌道還沒載入, 直接對軌會失敗)
       final pending = _pendingMpvSub;
       if (pending != null && t.subtitle.isNotEmpty) {
@@ -66,6 +83,7 @@ class _PlayerPageState extends State<PlayerPage> {
           _pendingMpvSub = null;
           setState(() { _cues = const []; _subText = '';
             _subDiag = '已套用內嵌字幕: ${pending.title} (軌道就緒後對上)'; });
+          _showSubBanner('字幕已開啟: ${pending.title}');
         }
       }
     });
@@ -202,6 +220,16 @@ class _PlayerPageState extends State<PlayerPage> {
     _player.setSubtitleTrack(SubtitleTrack.no());
   }
   /// 把 Emby 字幕流對應到 mpv 內嵌軌: 先按流序號對 id, 對不上按字幕軌順序對
+  /// 套用 mpv 字幕軌: 除了 media_kit 的 setSubtitleTrack, 再直接寫 mpv 的 sid 屬性
+  /// 並強制 sub-visibility=yes — 繞開任何上層狀態同步問題, 軌選了就必須顯示
+  void _forceMpvSub(SubtitleTrack t) {
+    unawaited(_player.setSubtitleTrack(t));
+    try {
+      final platform = _player.platform as dynamic;
+      unawaited(platform.setProperty('sid', t.id).catchError((_) {}));
+      unawaited(platform.setProperty('sub-visibility', 'yes').catchError((_) {}));
+    } catch (_) {}
+  }
   bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
     final tracks = _subTracks.where((t) => t.id != 'no' && t.id != 'auto').toList();
     if (tracks.isEmpty) return false;
@@ -221,14 +249,14 @@ class _PlayerPageState extends State<PlayerPage> {
       if (tt.isNotEmpty && tt.length > 2 && s.title.toLowerCase().contains(tt)) score += 1;
       if (score > bestScore) { bestScore = score; best = t; }
     }
-    if (best != null && bestScore >= 3) { _player.setSubtitleTrack(best); return true; }
+    if (best != null && bestScore >= 3) { _forceMpvSub(best); return true; }
     // 2) 位置對應: mpv 只列內嵌軌且順序同容器流序 — 用 Emby「內嵌字幕」子集的位置對
     final embedded = _embySubs.where((e) => !e.isExternal).toList();
     final pos = embedded.indexOf(s);
-    if (pos >= 0 && pos < tracks.length) { _player.setSubtitleTrack(tracks[pos]); return true; }
+    if (pos >= 0 && pos < tracks.length) { _forceMpvSub(tracks[pos]); return true; }
     // 3) mpv 全域軌號與 Emby 流序號差一位的情況
     for (final t in tracks) {
-      if (int.tryParse(t.id) == s.index + 1) { _player.setSubtitleTrack(t); return true; }
+      if (int.tryParse(t.id) == s.index + 1) { _forceMpvSub(t); return true; }
     }
     return false;
   }
@@ -241,7 +269,9 @@ class _PlayerPageState extends State<PlayerPage> {
         Container(margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           padding: const EdgeInsets.all(10), width: double.infinity,
           decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
-          child: Text('狀態: $_subDiag',
+          child: Text(['狀態: $_subDiag',
+              if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
+              if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv'].join('\n'),
             style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
           leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
@@ -287,7 +317,10 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('network-timeout', '10');
     final source = await PlaybackResolver(ctrl.active!).resolve(widget.item.id);
     if (mounted) setState(() {
-      _embySubs = source.subtitleStreams; _mediaSourceId = source.mediaSourceId; });
+      _embySubs = source.subtitleStreams; _mediaSourceId = source.mediaSourceId;
+      _embyInv = source.subtitleStreams.map((s) =>
+        '#${s.index} ${s.language ?? '?'} ${s.codec ?? ''}${s.isExternal ? ' 外掛' : ' 內嵌'}${s.isDefault ? ' 預設' : ''}').join(' | ');
+    });
     await _player.open(Media(source.url,
       start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
     // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
@@ -308,7 +341,10 @@ class _PlayerPageState extends State<PlayerPage> {
       final pick = allSubs.where((s) => s.isDefault).firstOrNull ??
         textSubs.where(isZh).firstOrNull ??
         allSubs.where(isZh).firstOrNull;
-      if (pick != null && mounted) { _selectEmbySubtitle(pick, silent: true); }
+      if (pick != null && mounted) {
+        await _selectEmbySubtitle(pick, silent: true);
+        if (mounted) _showSubBanner('字幕狀態: $_subDiag');
+      }
       else if (mounted) setState(() =>
         _subDiag = '有 ${allSubs.length} 條字幕但未標預設/中文, 請在字幕選單手動選 (選單會顯示載入結果)');
     }
@@ -366,6 +402,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _progressTimer?.cancel();
     _rateTimer?.cancel();
     _hideTimer?.cancel();
+    _bannerTimer?.cancel();
     Duration pos = Duration.zero;
     try { pos = _player.state.position; } catch (_) {}
     try { _player.stop(); } catch (_) {}
@@ -406,6 +443,19 @@ class _PlayerPageState extends State<PlayerPage> {
         behavior: HitTestBehavior.opaque,
         onDoubleTap: _stopRecording,
         child: Container(color: Colors.transparent))),
+      // 字幕狀態橫幅: 起播自動選字幕的結果直接顯示在畫面上 (7 秒後消失), 不用開選單
+      if (_subBanner != null && !_recording)
+        Positioned(top: 64, left: 0, right: 0, child: IgnorePointer(child: Center(
+          child: Container(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(color: Colors.black.withOpacity(0.78),
+              borderRadius: BorderRadius.circular(20)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.subtitles, size: 15, color: Colors.white70),
+              const SizedBox(width: 7),
+              ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520),
+                child: Text(_subBanner!, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 12.5))),
+            ]))))),
       // 緩衝中轉圈 (控制層隱藏時也看得到)
       if (_buffering && !_recording && !showUi)
         const Center(child: CircularProgressIndicator(color: Colors.white70)),

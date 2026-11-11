@@ -33,6 +33,14 @@ class MpMedia {
   const MpMedia({required this.tmdbId, this.doubanId, required this.title, this.year, required this.isTv,
     this.posterUrl, this.backdropUrl, this.voteAverage, this.overview = '', this.genresText = ''});
   String get typeLabel => isTv ? '電視劇' : '電影';
+  /// 豆瓣圖床 (doubanio) 有防盜鏈: 沒帶 Referer 直接 403 — 載圖時要附這些頭
+  Map<String, String>? headersFor(String? url) =>
+    (url != null && url.contains('doubanio'))
+      ? const {'Referer': 'https://movie.douban.com/',
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'}
+      : null;
+  Map<String, String>? get posterHeaders => headersFor(posterUrl);
+  Map<String, String>? get backdropHeaders => headersFor(backdropUrl);
   bool get isDouban => tmdbId == 0 && doubanId != null;
   /// MP 的媒體身份字串: tmdb:123 / douban:456 (API 路徑與訂閱比對都用它)
   String get mediaKey => isDouban ? 'douban:$doubanId' : 'tmdb:$tmdbId';
@@ -44,14 +52,23 @@ class MpMedia {
       .map((e) => mpGenreNames[(e as num).toInt()]).where((e) => e != null).join(' / ');
     var dbId = (j['douban_id'] ?? j['doubanid'])?.toString();
     if (dbId == null || dbId.isEmpty || dbId == '0' || dbId == 'null') dbId = null;
+    // 海報欄位各來源不一: TMDB 用 poster_path; 豆瓣原始資料可能是 cover_url / pic{large}
+    String? poster = (j['poster_path'] as String?)?.isNotEmpty == true ? j['poster_path'] : null;
+    poster ??= (j['cover_url'] as String?)?.isNotEmpty == true ? j['cover_url'] : null;
+    final pic = j['pic'];
+    if (poster == null && pic is Map) {
+      poster = (pic['large'] ?? pic['normal'] ?? pic['small']) as String?;
+    }
+    poster ??= (j['cover'] as String?)?.isNotEmpty == true ? j['cover'] : null;
+    final backdrop = (j['backdrop_path'] as String?)?.isNotEmpty == true ? j['backdrop_path'] : null;
     return MpMedia(
       tmdbId: ((j['tmdb_id'] ?? j['tmdbid']) as num?)?.toInt() ?? 0,
       doubanId: dbId,
       title: (j['title'] as String?) ?? (j['name'] as String?) ?? '',
       year: j['year']?.toString(),
       isTv: isTv,
-      posterUrl: (j['poster_path'] as String?)?.isNotEmpty == true ? j['poster_path'] : null,
-      backdropUrl: (j['backdrop_path'] as String?)?.isNotEmpty == true ? j['backdrop_path'] : null,
+      posterUrl: poster,
+      backdropUrl: backdrop ?? poster,
       voteAverage: (j['vote_average'] as num?)?.toDouble(),
       overview: (j['overview'] as String?) ?? '',
       genresText: genres);

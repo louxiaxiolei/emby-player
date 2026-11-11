@@ -114,7 +114,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       InkWell(onTap: () => _open(m), borderRadius: AppTheme.posterRadius,
         child: ClipRRect(borderRadius: AppTheme.posterRadius, child: AspectRatio(aspectRatio: 2/3,
           child: Stack(fit: StackFit.expand, children: [
-            if (m.posterUrl != null) CachedNetworkImage(imageUrl: m.posterUrl!, fit: BoxFit.cover,
+            if (m.posterUrl != null) CachedNetworkImage(imageUrl: m.posterUrl!, httpHeaders: m.posterHeaders, fit: BoxFit.cover,
               placeholder: (_, __) => Container(color: AppTheme.surface),
               errorWidget: (_, __, ___) => Container(color: AppTheme.surface,
                 child: const Icon(Icons.movie_outlined, size: 40, color: Colors.white24)))
@@ -132,7 +132,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       InkWell(onTap: () => _open(m), borderRadius: AppTheme.posterRadius,
         child: ClipRRect(borderRadius: AppTheme.posterRadius, child: AspectRatio(aspectRatio: 16/9,
           child: Stack(fit: StackFit.expand, children: [
-            if (m.backdropUrl != null) CachedNetworkImage(imageUrl: m.backdropUrl!, fit: BoxFit.cover,
+            if (m.backdropUrl != null) CachedNetworkImage(imageUrl: m.backdropUrl!, httpHeaders: m.backdropHeaders, fit: BoxFit.cover,
               placeholder: (_, __) => Container(color: AppTheme.surface),
               errorWidget: (_, __, ___) => Container(color: AppTheme.surface,
                 child: const Icon(Icons.movie_outlined, size: 40, color: Colors.white24)))

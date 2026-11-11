@@ -78,7 +78,7 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
         SliverAppBar(expandedHeight: 240, pinned: true,
           backgroundColor: Colors.transparent,
           flexibleSpace: FlexibleSpaceBar(background: Stack(fit: StackFit.expand, children: [
-            if (m.backdropUrl != null) CachedNetworkImage(imageUrl: m.backdropUrl!,
+            if (m.backdropUrl != null) CachedNetworkImage(imageUrl: m.backdropUrl!, httpHeaders: m.backdropHeaders,
               fit: BoxFit.cover, errorWidget: (_, __, ___) => Container(color: Colors.white10))
             else Container(color: Colors.white10),
             const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(

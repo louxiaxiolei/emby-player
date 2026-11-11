@@ -77,7 +77,7 @@ class _DiscoverMorePageState extends State<DiscoverMorePage> {
                     borderRadius: AppTheme.posterRadius,
                     child: ClipRRect(borderRadius: AppTheme.posterRadius,
                       child: AspectRatio(aspectRatio: 2/3, child: Stack(fit: StackFit.expand, children: [
-                        if (m.posterUrl != null) CachedNetworkImage(imageUrl: m.posterUrl!,
+                        if (m.posterUrl != null) CachedNetworkImage(imageUrl: m.posterUrl!, httpHeaders: m.posterHeaders,
                           fit: BoxFit.cover,
                           placeholder: (_, __) => Container(color: AppTheme.surface),
                           errorWidget: (_, __, ___) => Container(color: AppTheme.surface,
