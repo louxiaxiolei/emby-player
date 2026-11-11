@@ -316,7 +316,7 @@ class _PlayerPageState extends State<PlayerPage> {
             child: Text(_subText, textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white, fontSize: 17.5, height: 1.35,
                 fontWeight: FontWeight.w600,
-                shadows: [Shadow(color: Colors.black, blurRadius: 4)]))))),
+                shadows: [Shadow(color: Colors.black, blurRadius: 4)])))))),
       // 點擊層: 單擊切換控制層顯示 (錄影中換成雙擊停止層)
       if (!_recording) Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque, onTap: _toggleControls,

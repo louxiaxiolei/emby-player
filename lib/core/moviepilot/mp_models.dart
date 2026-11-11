@@ -1,0 +1,73 @@
+/// MoviePilot-V2 連結設定 (存在安全區, 密碼不落明文檔案)
+class MpConfig {
+  final String baseUrl; // 例: http://192.168.1.10:3000
+  final String username;
+  final String password;
+  const MpConfig({required this.baseUrl, required this.username, required this.password});
+  Map<String, dynamic> toJson() => {'baseUrl': baseUrl, 'username': username, 'password': password};
+  factory MpConfig.fromJson(Map<String, dynamic> j) => MpConfig(
+    baseUrl: j['baseUrl'], username: j['username'], password: j['password']);
+}
+
+/// TMDB 類型代碼對照 (MP 的 MediaInfo 只給 genre_ids)
+const mpGenreNames = <int, String>{
+  28: '動作', 12: '冒險', 16: '動畫', 35: '喜劇', 80: '犯罪', 99: '紀錄',
+  18: '劇情', 10751: '家庭', 14: '奇幻', 36: '歷史', 27: '恐怖', 10402: '音樂',
+  9648: '懸疑', 10749: '愛情', 878: '科幻', 10770: '電視電影', 53: '驚悚',
+  10752: '戰爭', 37: '西部', 10759: '動作冒險', 10762: '兒童', 10763: '新聞',
+  10764: '真人秀', 10765: '科幻奇幻', 10766: '肥皂劇', 10767: '脫口秀', 10768: '戰爭政治',
+};
+
+/// 發現頁的一條媒體 (來自 MP 的 recommend/discover, 本質是 TMDB 資料)
+class MpMedia {
+  final int tmdbId;
+  final String title;
+  final String? year;
+  final bool isTv;
+  final String? posterUrl;
+  final String? backdropUrl;
+  final double? voteAverage;
+  final String overview;
+  final String genresText;
+  const MpMedia({required this.tmdbId, required this.title, this.year, required this.isTv,
+    this.posterUrl, this.backdropUrl, this.voteAverage, this.overview = '', this.genresText = ''});
+  String get typeLabel => isTv ? '電視劇' : '電影';
+  factory MpMedia.fromJson(Map<String, dynamic> j) {
+    final t = '${j['type'] ?? ''}';
+    final isTv = t.contains('電視') || t.contains('电视') || t.toUpperCase().contains('TV');
+    final genres = ((j['genre_ids'] as List?) ?? [])
+      .map((e) => mpGenreNames[(e as num).toInt()]).where((e) => e != null).join(' / ');
+    return MpMedia(
+      tmdbId: ((j['tmdb_id'] ?? j['tmdbid']) as num?)?.toInt() ?? 0,
+      title: (j['title'] as String?) ?? (j['name'] as String?) ?? '',
+      year: j['year']?.toString(),
+      isTv: isTv,
+      posterUrl: (j['poster_path'] as String?)?.isNotEmpty == true ? j['poster_path'] : null,
+      backdropUrl: (j['backdrop_path'] as String?)?.isNotEmpty == true ? j['backdrop_path'] : null,
+      voteAverage: (j['vote_average'] as num?)?.toDouble(),
+      overview: (j['overview'] as String?) ?? '',
+      genresText: genres);
+  }
+}
+
+/// MP 裡的一條訂閱
+class MpSubscription {
+  final int id;
+  final int tmdbId;
+  final String name;
+  final bool isTv;
+  final int? season;
+  final String state; // R 進行中 / S 暫停 / C 已完成 (MP 的狀態碼)
+  const MpSubscription({required this.id, required this.tmdbId, required this.name,
+    required this.isTv, this.season, this.state = ''});
+  factory MpSubscription.fromJson(Map<String, dynamic> j) {
+    final t = '${j['type'] ?? ''}';
+    return MpSubscription(
+      id: ((j['id']) as num?)?.toInt() ?? 0,
+      tmdbId: ((j['tmdbid'] ?? j['tmdb_id']) as num?)?.toInt() ?? 0,
+      name: (j['name'] as String?) ?? '',
+      isTv: t.contains('電視') || t.contains('电视') || t.toUpperCase().contains('TV'),
+      season: (j['season'] as num?)?.toInt(),
+      state: '${j['state'] ?? ''}');
+  }
+}

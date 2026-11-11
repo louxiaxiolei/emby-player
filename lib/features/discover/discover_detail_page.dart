@@ -1,0 +1,127 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../core/moviepilot/mp_controller.dart';
+import '../../core/moviepilot/mp_models.dart';
+
+/// 發現詳情頁: TMDB 資料 (經 MP) + MoviePilot 訂閱狀態與操作
+class DiscoverDetailPage extends StatefulWidget {
+  final MpMedia media;
+  const DiscoverDetailPage({super.key, required this.media});
+  @override State<DiscoverDetailPage> createState() => _DiscoverDetailPageState();
+}
+class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
+  bool _busy = false;
+  MpMedia get m => widget.media;
+
+  Future<void> _subscribe() async {
+    final mp = context.read<MpController>();
+    int? season;
+    if (m.isTv) {
+      final seasons = await mp.client!.tvSeasons(m.tmdbId);
+      if (!mounted) return;
+      if (seasons.length > 1) {
+        season = await showDialog<int>(context: context, builder: (ctx) => SimpleDialog(
+          title: const Text('訂閱哪一季?'),
+          children: seasons.map((s) => SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, s), child: Text('第 $s 季'))).toList()));
+        if (season == null) return;
+      } else { season = seasons.first; }
+    }
+    setState(() => _busy = true);
+    try {
+      final ok = await mp.subscribe(m, season: season);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? '已加入 MoviePilot 訂閱' : '訂閱失敗, 到 MoviePilot 檢查一下')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('訂閱失敗: $e')));
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+  Future<void> _unsubscribe(MpSubscription sub) async {
+    final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('取消訂閱?'),
+      content: Text('要取消《${sub.name}》${sub.season != null ? ' 第 ${sub.season} 季' : ''}的訂閱嗎?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('先不要')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('取消訂閱')),
+      ]));
+    if (yes != true) return;
+    setState(() => _busy = true);
+    try {
+      final ok = await context.read<MpController>().unsubscribe(m.tmdbId, season: sub.season);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? '已取消訂閱' : '取消失敗')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('取消失敗: $e')));
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+  String _stateText(String s) => switch (s) {
+    'R' => '進行中', 'S' => '已暫停', 'C' => '已完成', _ => s };
+
+  @override Widget build(BuildContext context) {
+    final mp = context.watch<MpController>();
+    final subs = mp.subsOf(m.tmdbId);
+    return Scaffold(backgroundColor: const Color(0xFF0B0E1A),
+      body: CustomScrollView(slivers: [
+        SliverAppBar(expandedHeight: 240, pinned: true,
+          backgroundColor: Colors.transparent,
+          flexibleSpace: FlexibleSpaceBar(background: Stack(fit: StackFit.expand, children: [
+            if (m.backdropUrl != null) CachedNetworkImage(imageUrl: m.backdropUrl!,
+              fit: BoxFit.cover, errorWidget: (_, __, ___) => Container(color: Colors.white10))
+            else Container(color: Colors.white10),
+            const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+              begin: Alignment.topCenter, end: Alignment.bottomCenter,
+              colors: [Colors.transparent, Color(0xFF0B0E1A)]))),
+          ]))),
+        SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(m.title, style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text([m.year, m.typeLabel, if (m.voteAverage != null) '★ ${m.voteAverage!.toStringAsFixed(1)}']
+              .where((e) => e != null && e.isNotEmpty).join(' · '),
+              style: const TextStyle(color: Colors.white60, fontSize: 13.5)),
+            if (m.genresText.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(m.genresText, style: const TextStyle(color: Colors.white38, fontSize: 13))],
+            const SizedBox(height: 20),
+            // 訂閱區
+            if (subs.isEmpty)
+              SizedBox(width: double.infinity, child: FilledButton.icon(
+                onPressed: _busy ? null : _subscribe,
+                icon: _busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.bookmark_add_outlined),
+                label: const Text('訂閱 (MoviePilot)'),
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13))))
+            else ...[
+              Container(width: double.infinity, padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: Colors.green.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.green.withOpacity(0.4))),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Row(children: [
+                    Icon(Icons.check_circle, color: Colors.greenAccent, size: 18),
+                    SizedBox(width: 6),
+                    Text('已在 MoviePilot 訂閱中', style: TextStyle(fontWeight: FontWeight.bold))]),
+                  const SizedBox(height: 8),
+                  ...subs.map((s) => Row(children: [
+                    Expanded(child: Text(
+                      '${s.isTv && s.season != null ? '第 ${s.season} 季 · ' : ''}${_stateText(s.state)}',
+                      style: const TextStyle(color: Colors.white70, fontSize: 13))),
+                    TextButton(onPressed: _busy ? null : () => _unsubscribe(s),
+                      child: const Text('取消訂閱', style: TextStyle(color: Colors.redAccent, fontSize: 13))),
+                  ])),
+                ])),
+            ],
+            if (m.overview.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const Text('簡介', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Text(m.overview, style: const TextStyle(color: Colors.white70, height: 1.65, fontSize: 14)),
+            ],
+          ]))),
+      ]));
+  }
+}
