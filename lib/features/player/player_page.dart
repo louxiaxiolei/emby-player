@@ -229,6 +229,22 @@ class _PlayerPageState extends State<PlayerPage> {
       unawaited(platform.setProperty('sid', t.id).catchError((_) {}));
       unawaited(platform.setProperty('sub-visibility', 'yes').catchError((_) {}));
     } catch (_) {}
+    // 0.9 秒後把播放器核心的實際狀態讀回來寫進診斷 — 「有套用」不等於「真的生效」
+    Future.delayed(const Duration(milliseconds: 900), _verifyMpvSub);
+  }
+  Future<void> _verifyMpvSub() async {
+    if (!mounted) return;
+    try {
+      final platform = _player.platform as dynamic;
+      final sid = await platform.getProperty('sid');
+      final vis = await platform.getProperty('sub-visibility');
+      var cur = '';
+      try { cur = await platform.getProperty('current-tracks/sub/id'); } catch (_) {}
+      if (mounted) setState(() => _subDiag =
+        '$_subDiag\n實際狀態: sid=$sid 可見=$vis 目前字幕軌=${cur.isEmpty ? '?' : cur}');
+    } catch (e) {
+      if (mounted) setState(() => _subDiag = '$_subDiag\n狀態讀回失敗: $e');
+    }
   }
   bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
     final tracks = _subTracks.where((t) => t.id != 'no' && t.id != 'auto').toList();

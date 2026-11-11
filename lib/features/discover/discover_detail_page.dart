@@ -13,13 +13,29 @@ class DiscoverDetailPage extends StatefulWidget {
 class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
   bool _busy = false;
   List<MpPerson> _cast = const [];
+  String _overviewText = '';
   MpMedia get m => widget.media;
   @override void initState() {
     super.initState();
+    _overviewText = m.overview;
     final mp = context.read<MpController>();
     () async {
-      var c = await mp.client?.creditsFor(m) ?? const <MpPerson>[];
-      if (c.isEmpty) c = await mp.client?.mediaActors(m) ?? const [];
+      final client = mp.client;
+      if (client == null) return;
+      var c = await client.creditsFor(m);
+      if (c.isEmpty) c = await client.mediaActors(m);
+      if (c.isEmpty && m.isDouban) {
+        // 豆瓣條目: 從媒體詳情取演員 (actors/cast 欄位), 詳情若橋接到 TMDB 再走 TMDB 演員;
+        // 順便補完整簡介 (熱門清單給的簡介常是空的)
+        final detail = await client.mediaDetail(m);
+        c = MpClient.parsePeople(detail['actors'] ?? detail['cast']);
+        final tid = (detail['tmdb_id'] as num?)?.toInt() ?? 0;
+        if (c.isEmpty && tid > 0) c = await client.creditsByTmdbId(tid, m.isTv);
+        final ov = (detail['overview'] as String?) ?? '';
+        if (mounted && ov.isNotEmpty && _overviewText.isEmpty) {
+          setState(() => _overviewText = ov);
+        }
+      }
       if (mounted && c.isNotEmpty) setState(() => _cast = c);
     }().catchError((_) {});
   }
@@ -125,11 +141,11 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
                   ])),
                 ])),
             ],
-            if (m.overview.isNotEmpty) ...[
+            if (_overviewText.isNotEmpty) ...[
               const SizedBox(height: 22),
               const Text('簡介', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              Text(m.overview, style: const TextStyle(color: Colors.white70, height: 1.65, fontSize: 14)),
+              Text(_overviewText, style: const TextStyle(color: Colors.white70, height: 1.65, fontSize: 14)),
             ],
             if (_cast.isNotEmpty) ...[
               const SizedBox(height: 26),
@@ -145,7 +161,7 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
                       color: Colors.white10,
                       boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.45), blurRadius: 10, offset: const Offset(0, 4))]),
                     child: ClipOval(child: p.imageUrl != null
-                      ? CachedNetworkImage(imageUrl: p.imageUrl!, width: 84, height: 84, fit: BoxFit.cover,
+                      ? CachedNetworkImage(imageUrl: p.imageUrl!, httpHeaders: m.headersFor(p.imageUrl), width: 84, height: 84, fit: BoxFit.cover,
                           errorWidget: (_, __, ___) => const Icon(Icons.person, color: Colors.white24, size: 36))
                       : const Icon(Icons.person, color: Colors.white24, size: 36))),
                   const SizedBox(height: 8),

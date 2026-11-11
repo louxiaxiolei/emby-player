@@ -92,6 +92,30 @@ class MpClient {
     } catch (_) { return []; }
   }
 
+  static List<MpPerson> parsePeople(dynamic list) => list is List
+    ? list.map((e) => MpPerson.fromJson(e as Map<String, dynamic>))
+        .where((p) => p.name.isNotEmpty).take(15).toList()
+    : const [];
+
+  /// 媒體詳情原文 (豆瓣條目用: 裡面有 actors/cast, 可能還橋接了 tmdb_id 與完整簡介)
+  Future<Map<String, dynamic>> mediaDetail(MpMedia m) async {
+    try {
+      final data = await _get('/api/v1/media/${m.mediaKey}',
+        query: {'type_name': m.isTv ? '电视剧' : '电影'});
+      return data is Map<String, dynamic> ? data : {};
+    } catch (_) { return {}; }
+  }
+
+  /// 用 TMDB ID 直接取演員 (豆瓣條目經詳情橋接到 tmdb_id 後用)
+  Future<List<MpPerson>> creditsByTmdbId(int tmdbId, bool isTv) async {
+    try {
+      final data = await _get('/api/v1/tmdb/credits/$tmdbId/${isTv ? 'tv' : 'movie'}');
+      final list = data is List ? data
+        : (data is Map ? (data['cast'] as List?) ?? [] : const []);
+      return parsePeople(list);
+    } catch (_) { return []; }
+  }
+
   /// 電視劇的季數 (訂閱選季用): 詳情的 season_info 是 {季號: 集數}
   Future<List<int>> tvSeasons(MpMedia m) async {
     try {

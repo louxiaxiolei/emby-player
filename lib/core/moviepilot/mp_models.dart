@@ -83,11 +83,19 @@ class MpPerson {
   const MpPerson({required this.name, this.character = '', this.imageUrl});
   factory MpPerson.fromJson(Map<String, dynamic> j) {
     String? img = (j['profile_path'] as String?) ?? (j['avatar'] as String?);
+    final avatars = j['avatars']; // 豆瓣名人格式: avatars{large, medium, small}
+    if ((img == null || img.isEmpty) && avatars is Map) {
+      img = (avatars['large'] ?? avatars['medium'] ?? avatars['small']) as String?;
+    }
     if (img != null && img.startsWith('/')) img = 'https://image.tmdb.org/t/p/w185$img';
     if (img != null && img.isEmpty) img = null;
+    var character = (j['character'] as String?) ?? (j['role'] as String?) ?? '';
+    if (character.isEmpty && j['roles'] is List && (j['roles'] as List).isNotEmpty) {
+      character = '${(j['roles'] as List).first}';
+    }
     return MpPerson(
       name: (j['name'] as String?) ?? '',
-      character: (j['character'] as String?) ?? (j['role'] as String?) ?? '',
+      character: character,
       imageUrl: img);
   }
 }
