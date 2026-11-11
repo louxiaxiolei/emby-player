@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../core/moviepilot/mp_client.dart';
 import '../../core/moviepilot/mp_controller.dart';
 import '../../core/moviepilot/mp_models.dart';
 
