@@ -54,6 +54,17 @@ class MpClient {
       .where((s) => s.tmdbId > 0).toList();
   }
 
+  /// 演員陣容: MP 的 TMDB credits 端點 (回傳可能是 List, 或 {cast: [...]})
+  Future<List<MpPerson>> credits(int tmdbId, bool isTv) async {
+    try {
+      final data = await _get('/api/v1/tmdb/credits/$tmdbId/${isTv ? 'tv' : 'movie'}');
+      final list = data is List ? data
+        : (data is Map ? (data['cast'] as List?) ?? [] : const []);
+      return list.map((e) => MpPerson.fromJson(e as Map<String, dynamic>))
+        .where((p) => p.name.isNotEmpty).take(15).toList();
+    } catch (_) { return []; }
+  }
+
   /// 電視劇的季數 (訂閱選季用): 詳情的 season_info 是 {季號: 集數}
   Future<List<int>> tvSeasons(int tmdbId) async {
     try {

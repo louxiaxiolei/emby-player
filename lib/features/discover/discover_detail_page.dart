@@ -12,7 +12,15 @@ class DiscoverDetailPage extends StatefulWidget {
 }
 class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
   bool _busy = false;
+  List<MpPerson> _cast = const [];
   MpMedia get m => widget.media;
+  @override void initState() {
+    super.initState();
+    final mp = context.read<MpController>();
+    mp.client?.credits(m.tmdbId, m.isTv).then((c) {
+      if (mounted && c.isNotEmpty) setState(() => _cast = c);
+    }).catchError((_) {});
+  }
 
   Future<void> _subscribe() async {
     final mp = context.read<MpController>();
@@ -120,6 +128,28 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
               const Text('簡介', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
               Text(m.overview, style: const TextStyle(color: Colors.white70, height: 1.65, fontSize: 14)),
+            ],
+            if (_cast.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const Text('演員', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              SizedBox(height: 118, child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _cast.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 14),
+                itemBuilder: (_, i) { final p = _cast[i]; return SizedBox(width: 68, child: Column(children: [
+                  CircleAvatar(radius: 32, backgroundColor: Colors.white10,
+                    child: ClipOval(child: p.imageUrl != null
+                      ? CachedNetworkImage(imageUrl: p.imageUrl!, width: 64, height: 64, fit: BoxFit.cover,
+                          errorWidget: (_, __, ___) => const Icon(Icons.person, color: Colors.white24, size: 30))
+                      : const Icon(Icons.person, color: Colors.white24, size: 30))),
+                  const SizedBox(height: 6),
+                  Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12)),
+                  if (p.character.isNotEmpty) Text(p.character, maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10.5, color: Colors.white38)),
+                ])); })),
             ],
           ]))),
       ]));

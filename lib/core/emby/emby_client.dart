@@ -118,26 +118,45 @@ class EmbyClient {
   /// 抓一條字幕流的文字內容 (內嵌/外掛都走 Emby 的 Subtitles 端點, 伺服器端抽取)。
   /// 優先用 PlaybackInfo 給的 DeliveryUrl; 沒有時按 codec 組 Stream.{fmt} 端點。
   /// 回傳純文字 (SRT/ASS/VTT 原格式), 丟例外表示抓取失敗, 由呼叫端走備援路徑。
-  Future<String> fetchSubtitleText({
+  /// 字幕下載的多候選路徑 (v1.0.10): 依序嘗試所有合理網址, 把成功的都返回給播放頁逐個解析,
+  /// 全部失敗時把每條路的錯誤併成一句話丟出 — 播放頁會顯示在診斷區, 不再靜默失敗。
+  /// 候選: ①DeliveryUrl 改 .srt (Emby 伺服器端轉 UTF-8 SRT) ②自組端點 .srt
+  ///      ③DeliveryUrl 原格式 ④自組端點原格式 (原格式由 codec 推導)
+  Future<List<({String label, String text})>> fetchSubtitleCandidates({
     required String itemId, required String mediaSourceId,
     required EmbySubtitleStream stream,
   }) async {
-    // 一律請求 Stream.srt: Emby 會在伺服器端把任何文字字幕轉成 UTF-8 SRT,
-    // 避開外掛字幕原始檔常見的 GBK/UTF-16 編碼與 ASS 特效標籤問題
-    var url = stream.deliveryUrl;
-    if (url != null) {
-      url = url.replaceAll(RegExp(r'Stream\.[A-Za-z0-9]+'), 'Stream.srt');
-    } else {
-      url = '${account.serverUrl}/Videos/$itemId/$mediaSourceId/Subtitles/${stream.index}'
-        '/Stream.srt?api_key=${account.accessToken}';
+    const fmtMap = {'subrip': 'srt', 'srt': 'srt', 'ass': 'ass', 'ssa': 'ssa',
+      'webvtt': 'vtt', 'vtt': 'vtt', 'mov_text': 'srt', 'text': 'srt', 'tx3g': 'srt'};
+    final origFmt = fmtMap[(stream.codec ?? '').toLowerCase()] ?? 'srt';
+    String built(String fmt) => '${account.serverUrl}/Videos/$itemId/$mediaSourceId'
+      '/Subtitles/${stream.index}/Stream.$fmt?api_key=${account.accessToken}';
+    final candidates = <({String label, String url})>[];
+    final seen = <String>{};
+    void add(String label, String url) { if (seen.add(url)) candidates.add((label: label, url: url)); }
+    if (stream.deliveryUrl != null) {
+      add('伺服器網址轉SRT', stream.deliveryUrl!.replaceAll(RegExp(r'Stream\.[A-Za-z0-9]+'), 'Stream.srt'));
     }
-    final r = await _dio.get<List<int>>(url,
-      options: _opts.copyWith(responseType: ResponseType.bytes));
-    final bytes = r.data ?? const <int>[];
-    if (bytes.isEmpty) throw Exception('字幕內容是空的');
-    var text = utf8.decode(bytes, allowMalformed: true);
-    if (text.startsWith('\uFEFF')) text = text.substring(1); // 去 BOM
-    return text;
+    add('標準端點SRT', built('srt'));
+    if (stream.deliveryUrl != null) add('伺服器網址原格式', stream.deliveryUrl!);
+    add('標準端點原格式', built(origFmt));
+    final ok = <({String label, String text})>[];
+    final errors = <String>[];
+    for (final c in candidates) {
+      try {
+        final r = await _dio.get<List<int>>(c.url,
+          options: _opts.copyWith(responseType: ResponseType.bytes));
+        final bytes = r.data ?? const <int>[];
+        if (bytes.isEmpty) { errors.add('${c.label}: 空內容'); continue; }
+        var text = utf8.decode(bytes, allowMalformed: true);
+        if (text.startsWith('\uFEFF')) text = text.substring(1);
+        ok.add((label: '${c.label} ${bytes.length}B', text: text));
+      } catch (e) {
+        errors.add('${c.label}: ${e.toString().split('\n').first}');
+      }
+    }
+    if (ok.isEmpty) throw Exception(errors.join(' | '));
+    return ok;
   }
 
   /// 收藏 / 取消收藏

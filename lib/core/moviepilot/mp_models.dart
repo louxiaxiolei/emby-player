@@ -50,6 +50,23 @@ class MpMedia {
   }
 }
 
+/// 演員 (MP 的 tmdb credits)
+class MpPerson {
+  final String name;
+  final String character;
+  final String? imageUrl;
+  const MpPerson({required this.name, this.character = '', this.imageUrl});
+  factory MpPerson.fromJson(Map<String, dynamic> j) {
+    String? img = (j['profile_path'] as String?) ?? (j['avatar'] as String?);
+    if (img != null && img.startsWith('/')) img = 'https://image.tmdb.org/t/p/w185$img';
+    if (img != null && img.isEmpty) img = null;
+    return MpPerson(
+      name: (j['name'] as String?) ?? '',
+      character: (j['character'] as String?) ?? (j['role'] as String?) ?? '',
+      imageUrl: img);
+  }
+}
+
 /// MP 裡的一條訂閱
 class MpSubscription {
   final int id;

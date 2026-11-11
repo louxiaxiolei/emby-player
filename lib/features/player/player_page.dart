@@ -34,6 +34,7 @@ class _PlayerPageState extends State<PlayerPage> {
   // 字幕自渲染 (不走 mpv 字幕渲染): 解析後的時間軸 + 當前應顯示的文字
   List<SubCue> _cues = const [];
   String _subText = '';
+  String _subDiag = '字幕尚未載入'; // 診斷訊息: 顯示在字幕選單頂部, 失敗不再靜默
   // 自訂控制層狀態
   Duration _pos = Duration.zero;
   Duration _dur = Duration.zero;
@@ -134,24 +135,34 @@ class _PlayerPageState extends State<PlayerPage> {
   /// (v1.0.6 網址直載、v1.0.7 SubtitleTrack.data 兩條 mpv 路徑真機都選了不顯示)。
   /// 圖形字幕 (PGS 等) 沒法文字化, 仍交回 mpv 內嵌軌; 內嵌文字軌下載失敗時也退回 mpv 軌。
   Future<void> _selectEmbySubtitle(EmbySubtitleStream s, {bool silent = false}) async {
-    setState(() => _activeEmbySub = s);
+    setState(() { _activeEmbySub = s; _subDiag = '下載中: ${s.title}…'; });
     if (s.isTextBased && _client != null && _mediaSourceId != null) {
       try {
-        final text = await _client!.fetchSubtitleText(
+        final cands = await _client!.fetchSubtitleCandidates(
           itemId: widget.item.id, mediaSourceId: _mediaSourceId!, stream: s);
-        final cues = parseSubtitles(text);
-        if (cues.isEmpty) throw Exception('no cues');
-        await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
-        if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos); });
-        return;
-      } catch (_) { /* 落到備援 */ }
+        for (final c in cands) {
+          final cues = parseSubtitles(c.text);
+          if (cues.isNotEmpty) {
+            await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
+            if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos);
+              _subDiag = '已載入 (${c.label}): 共 ${cues.length} 條'; });
+            return;
+          }
+        }
+        if (mounted) setState(() =>
+          _subDiag = '下載到內容但解析不出字幕 (${cands.map((c) => c.label).join(', ')})');
+      } catch (e) {
+        if (mounted) setState(() => _subDiag = '下載失敗: $e');
+      }
+    } else if (mounted) {
+      setState(() => _subDiag = '圖形字幕或缺少來源資訊, 改走播放器內嵌軌');
     }
     var ok = false;
     if (!s.isExternal || !s.isTextBased) ok = _selectMatchingMpvSubtitle(s);
-    if (ok) { if (mounted) setState(() { _cues = const []; _subText = ''; }); }
+    if (ok) { if (mounted) setState(() { _cues = const []; _subText = '';
+      _subDiag = '改用播放器內嵌字幕軌顯示'; }); }
     if (!ok && !silent && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('這條字幕載入失敗, 換一條試試')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_subDiag)));
     }
   }
   void _clearSubtitles() {
@@ -175,6 +186,12 @@ class _PlayerPageState extends State<PlayerPage> {
       builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+        // 診斷區: 目前字幕載入狀態 (下載路徑/條數/失敗原因), 出問題截圖這裡就知道卡在哪
+        Container(margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.all(10), width: double.infinity,
+          decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
+          child: Text('狀態: $_subDiag',
+            style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
           leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
             ? Icons.radio_button_checked : Icons.radio_button_unchecked,
@@ -225,11 +242,20 @@ class _PlayerPageState extends State<PlayerPage> {
     // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
     // 其次第一條中文字幕; 只自動開文字型, 選不到就不強開
     final textSubs = source.subtitleStreams.where((s) => s.isTextBased).toList();
+    if (mounted) setState(() => _subDiag = source.subtitleStreams.isEmpty
+      ? '這一集 Emby 沒有回報任何字幕流'
+      : '共 ${source.subtitleStreams.length} 條字幕流 (文字型 ${textSubs.length} 條), 自動選擇中…');
     if (textSubs.isNotEmpty) {
       const zh = {'chi', 'zho', 'chs', 'cht', 'zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese'};
+      bool isZh(EmbySubtitleStream s) =>
+        zh.contains((s.language ?? '').toLowerCase()) ||
+        s.title.contains('中') || s.title.contains('繁') || s.title.contains('簡') ||
+        s.title.toLowerCase().contains('cht') || s.title.toLowerCase().contains('chs');
       final pick = textSubs.where((s) => s.isDefault).firstOrNull ??
-        textSubs.where((s) => zh.contains((s.language ?? '').toLowerCase())).firstOrNull;
-      if (pick != null && mounted) _selectEmbySubtitle(pick, silent: true);
+        textSubs.where(isZh).firstOrNull;
+      if (pick != null && mounted) { _selectEmbySubtitle(pick, silent: true); }
+      else if (mounted) setState(() =>
+        _subDiag = '有 ${textSubs.length} 條文字字幕但未標預設/中文, 請在字幕選單手動選 (選單會顯示載入結果)');
     }
     final client = ctrl.client!;
     // 進度回報與播放並行, 不阻塞起播
