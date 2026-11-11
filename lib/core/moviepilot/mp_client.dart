@@ -106,6 +106,13 @@ class MpClient {
     } catch (_) { return {}; }
   }
 
+  /// 用片名搜尋 (豆瓣條目橋接 TMDB 用): MP 的 search/media 端點回 MediaInfo 清單
+  Future<List<MpMedia>> searchByTitle(String title) async {
+    try {
+      return _mediaList(await _get('/api/v1/search/media/${Uri.encodeComponent(title)}'));
+    } catch (_) { return const []; }
+  }
+
   /// 用 TMDB ID 直接取演員 (豆瓣條目經詳情橋接到 tmdb_id 後用)
   Future<List<MpPerson>> creditsByTmdbId(int tmdbId, bool isTv) async {
     try {

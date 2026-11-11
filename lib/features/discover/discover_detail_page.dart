@@ -26,19 +26,46 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
       var c = await client.creditsFor(m);
       if (c.isEmpty) c = await client.mediaActors(m);
       if (c.isEmpty && m.isDouban) {
-        // 豆瓣條目: 從媒體詳情取演員 (actors/cast 欄位), 詳情若橋接到 TMDB 再走 TMDB 演員;
-        // 順便補完整簡介 (熱門清單給的簡介常是空的)
+        // 豆瓣條目演員鏈 (逐層兜底): 詳情 actors/cast/casts 欄位 → 詳情橋接的 TMDB ID
+        // → 片名搜尋橋接 TMDB → 最後解析豆瓣卡片資訊行裡的導演/主演名單 (純文字)
         final detail = await client.mediaDetail(m);
-        c = MpClient.parsePeople(detail['actors'] ?? detail['cast']);
-        final tid = (detail['tmdb_id'] as num?)?.toInt() ?? 0;
-        if (c.isEmpty && tid > 0) c = await client.creditsByTmdbId(tid, m.isTv);
-        final ov = (detail['overview'] as String?) ?? '';
-        if (mounted && ov.isNotEmpty && _overviewText.isEmpty) {
-          setState(() => _overviewText = ov);
+        c = MpClient.parsePeople(detail['actors'] ?? detail['cast'] ?? detail['casts']);
+        var tid = (detail['tmdb_id'] as num?)?.toInt() ??
+                  (detail['tmdbid'] as num?)?.toInt() ?? 0;
+        var detailOv = ((detail['overview'] as String?) ?? '').trim();
+        if (c.isEmpty && tid <= 0) {
+          final results = await client.searchByTitle(m.title);
+          final hits = results.where((r) => r.tmdbId > 0 &&
+            (m.year == null || r.year == null || r.year == m.year)).toList();
+          final hit = hits.isNotEmpty ? hits.first
+            : (results.isNotEmpty ? results.first : null);
+          if (hit != null && hit.tmdbId > 0) {
+            tid = hit.tmdbId;
+            if (detailOv.isEmpty && hit.overview.isNotEmpty) detailOv = hit.overview;
+          }
         }
+        if (c.isEmpty && tid > 0) c = await client.creditsByTmdbId(tid, m.isTv);
+        if (c.isEmpty) c = _castFromMetaLine(m.overview);
+        // 豆瓣清單給的「簡介」其實是資訊行 (年/國/類型/導演/主演), 詳情有真簡介就換掉
+        if (mounted && detailOv.isNotEmpty) setState(() => _overviewText = detailOv);
       }
       if (mounted && c.isNotEmpty) setState(() => _cast = c);
     }().catchError((_) {});
+  }
+
+  /// 豆瓣卡片資訊行格式: 年 / 國家 / 類型 / 導演 / 主演 — 演員鏈全空時的純名單兜底
+  List<MpPerson> _castFromMetaLine(String overview) {
+    final parts = overview.split(' / ').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (parts.length < 4) return const [];
+    final people = <MpPerson>[];
+    if (parts.length >= 5) {
+      final director = parts[parts.length - 2];
+      if (director.length <= 12) people.add(MpPerson(name: director, character: '導演'));
+    }
+    for (final name in parts.last.split(RegExp(r'\s+'))) {
+      if (name.isNotEmpty && name.length <= 12) people.add(MpPerson(name: name));
+    }
+    return people.take(10).toList();
   }
 
   Future<void> _subscribe() async {
@@ -164,7 +191,8 @@ class _DiscoverDetailPageState extends State<DiscoverDetailPage> {
                     child: ClipOval(child: p.imageUrl != null
                       ? CachedNetworkImage(imageUrl: p.imageUrl!, httpHeaders: m.headersFor(p.imageUrl), width: 84, height: 84, fit: BoxFit.cover,
                           errorWidget: (_, __, ___) => const Icon(Icons.person, color: Colors.white24, size: 36))
-                      : const Icon(Icons.person, color: Colors.white24, size: 36))),
+                      : Center(child: Text(p.name.isNotEmpty ? p.name.characters.first : '?',
+                          style: const TextStyle(fontSize: 30, color: Colors.white38, fontWeight: FontWeight.w600))))),
                   const SizedBox(height: 8),
                   Text(p.name, maxLines: 2, textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
