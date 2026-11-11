@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/app_info.dart';
 import '../../core/emby/emby_client.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
@@ -38,6 +39,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String _subDiag = '字幕尚未載入'; // 診斷訊息: 顯示在字幕選單頂部, 失敗不再靜默
   String _embyInv = ''; // Emby 字幕流清單 (診斷用)
   String _mpvInv = '';  // mpv 實際軌道清單 (診斷用)
+  String _actualState = ''; // 播放器核心讀回的實際狀態 (診斷用, 與「意圖」分開顯示)
   String? _subBanner;   // 起播後短暫顯示的字幕狀態橫幅 (不用開選單也看得到結果)
   Timer? _bannerTimer;
   void _showSubBanner(String text) {
@@ -240,10 +242,10 @@ class _PlayerPageState extends State<PlayerPage> {
       final vis = await platform.getProperty('sub-visibility');
       var cur = '';
       try { cur = await platform.getProperty('current-tracks/sub/id'); } catch (_) {}
-      if (mounted) setState(() => _subDiag =
-        '$_subDiag\n實際狀態: sid=$sid 可見=$vis 目前字幕軌=${cur.isEmpty ? '?' : cur}');
+      if (mounted) setState(() => _actualState =
+        'sid=$sid 可見=$vis 目前字幕軌=${cur.isEmpty ? '?' : cur}');
     } catch (e) {
-      if (mounted) setState(() => _subDiag = '$_subDiag\n狀態讀回失敗: $e');
+      if (mounted) setState(() => _actualState = '狀態讀回失敗: $e');
     }
   }
   bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
@@ -277,6 +279,8 @@ class _PlayerPageState extends State<PlayerPage> {
     return false;
   }
   void _showSubtitleSheet() {
+    // 開選單當下再讀回一次播放器實際狀態 — 截圖裡的「實際狀態」永遠是最新值, 不受套用時機影響
+    unawaited(_verifyMpvSub());
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
       builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
@@ -285,9 +289,11 @@ class _PlayerPageState extends State<PlayerPage> {
         Container(margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           padding: const EdgeInsets.all(10), width: double.infinity,
           decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
-          child: Text(['狀態: $_subDiag',
+          child: Text(['Tobey Player $kAppVersionLabel',
+              '狀態: $_subDiag',
               if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
-              if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv'].join('\n'),
+              if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv',
+              if (_actualState.isNotEmpty) '實際狀態: $_actualState'].join('\n'),
             style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
           leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()

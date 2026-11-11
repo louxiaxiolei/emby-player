@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../core/download/download_manager.dart';
 import '../../core/moviepilot/mp_controller.dart';
 import '../discover/mp_connect_dialog.dart';
+import '../downloads/downloads_page.dart';
 import 'account_controller.dart';
 
 /// 多帳號管理頁: 新增 (伺服器網址+帳密登入) / 切換 / 刪除
@@ -53,6 +55,20 @@ class AccountsPage extends StatelessWidget {
               : TextButton(onPressed: () => ctrl.switchTo(acc), child: const Text('切換')),
             onLongPress: () => ctrl.remove(acc),
           )),
+        const Divider(height: 32),
+        const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Text('下載', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white70))),
+        Builder(builder: (ctx) {
+          final dm = ctx.watch<DownloadManager>();
+          return ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.download_rounded)),
+            title: const Text('背景下載'),
+            subtitle: Text(dm.tasks.isEmpty ? '尚無下載' :
+              (dm.activeCount > 0 ? '${dm.activeCount} 個下載中 · 共 ${dm.tasks.length} 個' : '共 ${dm.tasks.length} 個任務')),
+            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+            onTap: () => Navigator.of(ctx).push(MaterialPageRoute(builder: (_) => const DownloadsPage())),
+          );
+        }),
         const Divider(height: 32),
         const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
           child: Text('MoviePilot', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white70))),

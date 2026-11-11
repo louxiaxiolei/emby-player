@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -6,6 +7,7 @@ import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import '../../core/download/download_manager.dart';
 import '../../core/emby/emby_models.dart';
 import '../../core/emby/playback_resolver.dart';
 import '../../core/theme/app_theme.dart';
@@ -74,8 +76,7 @@ class _DetailPageState extends State<DetailPage> {
     catch (_) { if (mounted) setState(() => _playedFlag = !next); }
   }
 
-  // ---- 下載原片 (原始檔案, 畫質與伺服器上的檔案完全一致) ----
-  bool _downloadBusy = false;
+  // ---- 下載原片 (背景下載: 交給 DownloadManager — 切頁/切分頁不中斷, 完成自動收尾) ----
   String _sanitizeFileName(String name) =>
       name.replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ').trim();
 
@@ -86,7 +87,20 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _downloadOriginal() async {
-    if (_downloadBusy) return;
+    final dm = context.read<DownloadManager>();
+    final running = dm.taskFor(_item.id);
+    if (running != null && running.status == DownloadStatus.running) {
+      final pct = running.progress != null ? ' (${(running.progress! * 100).toStringAsFixed(0)}%)' : '';
+      final cancel = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('正在背景下載'),
+        content: Text('${running.fileName}$pct\n要取消這個下載嗎?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('繼續下載')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('取消下載')),
+        ])) ?? false;
+      if (cancel) { dm.cancel(_item.id); _snack('下載已取消'); }
+      return;
+    }
     final client = context.read<AccountController>().client!;
     final it = _item;
     var src = _source;
@@ -100,60 +114,18 @@ class _DetailPageState extends State<DetailPage> {
     final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('下載原片'),
       content: Text('$fileName\n大小: ${info.sizeText.isEmpty ? '未知' : info.sizeText}\n\n'
-        '${photoCompatible ? '此格式可直接存入相簿。' : '此格式相簿不收, 下載完成後會跳出分享選單, 選「儲存到檔案」即可。'}\n'
+        '下載會在背景進行, 可以離開此頁做別的事, 進度在「帳號 → 下載」看。\n'
+        '${photoCompatible ? '完成後會自動存入相簿。' : '此格式相簿不收, 完成後到「帳號 → 下載」分享存到檔案。'}\n'
         '這是伺服器上的原始檔案, 畫質與原片完全一致。'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
         FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('開始下載')),
       ])) ?? false;
     if (!confirmed || !mounted) return;
-
-    setState(() => _downloadBusy = true);
-    final cancelToken = CancelToken();
-    final progress = ValueNotifier<(int, int)>((0, info.sizeBytes ?? -1));
-    var dialogOpen = true;
-    showDialog<void>(context: context, barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('正在下載原片'),
-        content: ValueListenableBuilder<(int, int)>(valueListenable: progress, builder: (_, v, __) {
-          final total = v.$2, received = v.$1;
-          return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            LinearProgressIndicator(value: total > 0 ? received / total : null),
-            const SizedBox(height: 10),
-            Text(total > 0
-              ? '${(received / total * 100).toStringAsFixed(1)}% · ${(received / 1000000000).toStringAsFixed(2)} / ${(total / 1000000000).toStringAsFixed(2)} GB'
-              : '已下載 ${(received / 1000000).toStringAsFixed(0)} MB'),
-          ]);
-        }),
-        actions: [TextButton(onPressed: () => cancelToken.cancel(), child: const Text('取消下載'))],
-      )).whenComplete(() => dialogOpen = false);
-    void closeDialog() { if (dialogOpen && mounted) Navigator.of(context).pop(); }
-    try {
-      final dir = await getTemporaryDirectory();
-      final savePath = '${dir.path}/$fileName';
-      await client.downloadOriginal(it.id, savePath,
-        cancelToken: cancelToken,
-        onProgress: (r, t) => progress.value = (r, t));
-      closeDialog();
-      if (!mounted) return;
-      if (photoCompatible) {
-        try { await Gal.requestAccess(toAlbum: true); } catch (_) {}
-        await Gal.putVideo(savePath, album: 'Tobey Player');
-        try { await File(savePath).delete(); } catch (_) {}
-        _snack('原片已存入相簿 (Tobey Player 相簿)');
-      } else {
-        await Share.shareXFiles([XFile(savePath)], subject: fileName);
-        _snack('下載完成: $fileName');
-      }
-    } on DioException catch (e) {
-      closeDialog();
-      _snack(e.type == DioExceptionType.cancel ? '下載已取消' : '下載失敗: ${e.message ?? e.type}');
-    } catch (e) {
-      closeDialog();
-      _snack('處理失敗: $e');
-    } finally {
-      if (mounted) setState(() => _downloadBusy = false);
-    }
+    unawaited(dm.start(client: client, itemId: it.id, title: it.name,
+      fileName: fileName, totalBytes: info.sizeBytes ?? -1,
+      photoCompatible: photoCompatible));
+    _snack('已開始背景下載: $fileName');
   }
 
   String _fmtRuntime(Duration d) {
@@ -248,9 +220,20 @@ class _DetailPageState extends State<DetailPage> {
                 IconButton(tooltip: '標記已看', onPressed: _togglePlayed,
                   icon: Icon(_playedFlag ? Icons.check_circle : Icons.check_circle_outline,
                     color: _playedFlag ? Colors.greenAccent : Colors.white, size: 22)),
-                if (it.type != 'Series') IconButton(tooltip: '下載原片',
-                  onPressed: _downloadBusy ? null : _downloadOriginal,
-                  icon: const Icon(Icons.download_rounded, color: Colors.white, size: 22)),
+                if (it.type != 'Series') Builder(builder: (ctx) {
+                  final t = ctx.watch<DownloadManager>().taskFor(it.id);
+                  if (t != null && t.status == DownloadStatus.running) {
+                    return IconButton(tooltip: '下載中',
+                      onPressed: _downloadOriginal,
+                      icon: SizedBox(width: 21, height: 21, child: CircularProgressIndicator(
+                        value: t.progress, strokeWidth: 2.4, color: Colors.white)));
+                  }
+                  return IconButton(tooltip: t != null && t.status == DownloadStatus.done ? '已下載 (再點重下)' : '下載原片',
+                    onPressed: _downloadOriginal,
+                    icon: Icon(t != null && t.status == DownloadStatus.done
+                      ? Icons.download_done_rounded : Icons.download_rounded,
+                      color: Colors.white, size: 22));
+                }),
               ])),
           ])),
         // 續播進度
