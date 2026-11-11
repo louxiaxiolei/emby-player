@@ -37,8 +37,17 @@ class MediaSourceInfo {
   final int? videoWidth;
   final int? videoHeight;
   final String videoRange; // SDR / HDR10 / Dolby Vision...
+  final String? videoCodec;
+  final double? frameRate;
+  final String audioText;     // 例: AAC · 5.1聲道 · 英語 (取預設音軌)
+  final String subtitleText;  // 例: 繁體中文、簡體中文、英文 · 共3條 (沒有則空字串)
   const MediaSourceInfo({required this.name, required this.container, this.sizeBytes,
-    this.bitrate, this.videoWidth, this.videoHeight, this.videoRange = 'SDR'});
+    this.bitrate, this.videoWidth, this.videoHeight, this.videoRange = 'SDR',
+    this.videoCodec, this.frameRate, this.audioText = '', this.subtitleText = ''});
+  String get resolutionText =>
+      (videoWidth != null && videoHeight != null) ? '$videoWidth × $videoHeight' : '';
+  String get frameRateText =>
+      frameRate == null ? '' : '${frameRate!.toStringAsFixed(frameRate! % 1 == 0 ? 0 : 2)} fps';
   String get qualityLabel {
     final h = videoHeight ?? 0, w = videoWidth ?? 0;
     if (h >= 2000 || w >= 3800) return '4K';
@@ -57,11 +66,31 @@ class MediaSourceInfo {
   factory MediaSourceInfo.fromJson(Map<String, dynamic> j) {
     final streams = ((j['MediaStreams'] as List?) ?? []).cast<Map<String, dynamic>>();
     final video = streams.where((s) => s['Type'] == 'Video').firstOrNull;
+    final audios = streams.where((s) => s['Type'] == 'Audio').toList();
+    final audio = audios.where((s) => s['IsDefault'] == true).firstOrNull ??
+        (audios.isNotEmpty ? audios.first : null);
+    var audioText = '';
+    if (audio != null) {
+      final ch = (audio['Channels'] as num?)?.toInt();
+      final chText = ch == null ? '' : (ch >= 6 ? '5.1聲道' : ch == 2 ? '立體聲' : ch == 1 ? '單聲道' : '$ch聲道');
+      audioText = [(audio['Codec'] as String?)?.toUpperCase(), chText, audio['Language'] as String?]
+        .where((e) => e != null && e.isNotEmpty).join(' · ');
+    }
+    final subs = streams.where((s) => s['Type'] == 'Subtitle').toList();
+    var subtitleText = '';
+    if (subs.isNotEmpty) {
+      final langs = subs.map((s) => (s['Language'] as String?) ?? '')
+        .where((e) => e.isNotEmpty).toSet().take(3).join('、');
+      subtitleText = '${langs.isEmpty ? '' : '$langs · '}共${subs.length}條';
+    }
     return MediaSourceInfo(
       name: j['Name'] ?? '', container: '${j['Container'] ?? ''}',
       sizeBytes: j['Size'], bitrate: j['Bitrate'],
       videoWidth: video?['Width'], videoHeight: video?['Height'],
-      videoRange: (video?['VideoRange'] as String?) ?? 'SDR');
+      videoRange: (video?['VideoRange'] as String?) ?? 'SDR',
+      videoCodec: (video?['Codec'] as String?)?.toUpperCase(),
+      frameRate: ((video?['RealFrameRate'] ?? video?['AverageFrameRate']) as num?)?.toDouble(),
+      audioText: audioText, subtitleText: subtitleText);
   }
 }
 

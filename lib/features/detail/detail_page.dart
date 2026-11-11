@@ -294,27 +294,41 @@ class _DetailPageState extends State<DetailPage> {
           Container(margin: const EdgeInsets.fromLTRB(16, 12, 16, 0), padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(color: Colors.white.withOpacity(0.10), borderRadius: BorderRadius.circular(20)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_source!.videoRange, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
               Row(children: [
-                if (_source!.sizeText.isNotEmpty) ...[
-                  const Icon(Icons.storage_outlined, size: 15, color: Colors.white60),
-                  const SizedBox(width: 4),
-                  Text(_source!.sizeText, style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                  const SizedBox(width: 18)],
-                if (_source!.bitrateText.isNotEmpty) ...[
-                  const Icon(Icons.speed_outlined, size: 15, color: Colors.white60),
-                  const SizedBox(width: 4),
-                  Text(_source!.bitrateText, style: const TextStyle(color: Colors.white70, fontSize: 13))],
+                Text(_source!.videoRange, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                const SizedBox(width: 10),
+                if (_source!.container.isNotEmpty) Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(border: Border.all(color: Colors.white38),
+                    borderRadius: BorderRadius.circular(6)),
+                  child: Text(_source!.container.toUpperCase(),
+                    style: const TextStyle(color: Colors.white70, fontSize: 11.5))),
+                const Spacer(),
+                const Icon(Icons.check_circle, size: 18, color: Colors.greenAccent),
               ]),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
+              if (_source!.resolutionText.isNotEmpty)
+                _infoRow('解析度', _source!.resolutionText),
+              if (_source!.videoCodec != null || _source!.frameRateText.isNotEmpty)
+                _infoRow('視訊', [_source!.videoCodec, _source!.frameRateText]
+                  .where((e) => e != null && e.isNotEmpty).join(' · ')),
+              if (_source!.bitrateText.isNotEmpty)
+                _infoRow('碼率', _source!.bitrateText),
+              if (_source!.sizeText.isNotEmpty)
+                _infoRow('大小', _source!.sizeText),
+              if (_source!.audioText.isNotEmpty)
+                _infoRow('音訊', _source!.audioText),
+              if (_source!.subtitleText.isNotEmpty)
+                _infoRow('字幕', _source!.subtitleText),
+              const Padding(padding: EdgeInsets.symmetric(vertical: 8),
+                child: Divider(color: Colors.white12, height: 1)),
               Row(children: [
                 const Icon(Icons.play_circle_fill, size: 17, color: Colors.greenAccent),
                 const SizedBox(width: 6),
                 Expanded(child: Text(account.serverName.isNotEmpty ? account.serverName : account.serverUrl,
                   maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white, fontSize: 13.5))),
-                const Icon(Icons.check_circle, size: 18, color: Colors.greenAccent),
+                const Text('可直接播放', style: TextStyle(color: Colors.white38, fontSize: 12)),
               ]),
             ])),
         ],
@@ -366,6 +380,13 @@ class _DetailPageState extends State<DetailPage> {
     ]));
   }
 
+  Widget _infoRow(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3.5),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SizedBox(width: 52, child: Text(label,
+        style: const TextStyle(color: Colors.white38, fontSize: 13))),
+      Expanded(child: Text(value, style: const TextStyle(color: Colors.white, fontSize: 13.5))),
+    ]));
   Widget _bigTitle(EmbyItem it) => Text(it.name, textAlign: TextAlign.center,
     style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, height: 1.2,
       shadows: [Shadow(color: Colors.black87, blurRadius: 12)]));

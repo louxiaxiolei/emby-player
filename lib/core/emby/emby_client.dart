@@ -122,13 +122,14 @@ class EmbyClient {
     required String itemId, required String mediaSourceId,
     required EmbySubtitleStream stream,
   }) async {
+    // 一律請求 Stream.srt: Emby 會在伺服器端把任何文字字幕轉成 UTF-8 SRT,
+    // 避開外掛字幕原始檔常見的 GBK/UTF-16 編碼與 ASS 特效標籤問題
     var url = stream.deliveryUrl;
-    if (url == null) {
-      const fmtMap = {'subrip': 'srt', 'srt': 'srt', 'ass': 'ass', 'ssa': 'ssa',
-        'webvtt': 'vtt', 'vtt': 'vtt', 'mov_text': 'srt', 'text': 'srt'};
-      final fmt = fmtMap[(stream.codec ?? '').toLowerCase()] ?? 'srt';
+    if (url != null) {
+      url = url.replaceAll(RegExp(r'Stream\.[A-Za-z0-9]+'), 'Stream.srt');
+    } else {
       url = '${account.serverUrl}/Videos/$itemId/$mediaSourceId/Subtitles/${stream.index}'
-        '/Stream.$fmt?api_key=${account.accessToken}';
+        '/Stream.srt?api_key=${account.accessToken}';
     }
     final r = await _dio.get<List<int>>(url,
       options: _opts.copyWith(responseType: ResponseType.bytes));

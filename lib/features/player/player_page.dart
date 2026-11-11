@@ -12,6 +12,7 @@ import '../../core/emby/playback_resolver.dart';
 import '../../core/theme/app_theme.dart';
 import '../settings/account_controller.dart';
 import 'recording_service.dart';
+import 'subtitle_engine.dart';
 
 class PlayerPage extends StatefulWidget {
   final EmbyItem item; const PlayerPage({super.key, required this.item});
@@ -30,6 +31,17 @@ class _PlayerPageState extends State<PlayerPage> {
   List<EmbySubtitleStream> _embySubs = [];
   EmbySubtitleStream? _activeEmbySub;
   String? _mediaSourceId;
+  // 字幕自渲染 (不走 mpv 字幕渲染): 解析後的時間軸 + 當前應顯示的文字
+  List<SubCue> _cues = const [];
+  String _subText = '';
+  // 自訂控制層狀態
+  Duration _pos = Duration.zero;
+  Duration _dur = Duration.zero;
+  bool _playing = false;
+  bool _buffering = true;
+  bool _controlsVisible = true;
+  Timer? _hideTimer;
+  int _lastPosBucket = -1;
   String _rate = '';
   Timer? _rateTimer;
 
@@ -45,6 +57,22 @@ class _PlayerPageState extends State<PlayerPage> {
     _player.stream.tracks.listen((t) { if (mounted) setState(() {
       _audioTracks = t.audio; _subTracks = t.subtitle; }); });
     _player.stream.track.listen((t) { if (mounted) setState(() => _currentTrack = t); });
+    _player.stream.position.listen((p) {
+      if (!mounted) return;
+      final bucket = p.inMilliseconds ~/ 250;
+      final t = cueTextAt(_cues, p);
+      if (bucket != _lastPosBucket || t != _subText) {
+        _lastPosBucket = bucket;
+        setState(() { _pos = p; _subText = t; });
+      } else { _pos = p; }
+    });
+    _player.stream.duration.listen((d) { if (mounted && d != _dur) setState(() => _dur = d); });
+    _player.stream.playing.listen((v) {
+      if (!mounted) return;
+      setState(() => _playing = v);
+      if (v) { _pokeControls(); } else { _hideTimer?.cancel(); if (!_controlsVisible) setState(() => _controlsVisible = true); }
+    });
+    _player.stream.buffering.listen((v) { if (mounted && v != _buffering) setState(() => _buffering = v); });
     _rateTimer = Timer.periodic(const Duration(seconds: 1), (_) => _pollRate());
     _initPlayback();
     _recorder.isRecordingStream.listen((v) { if (mounted) setState(() => _recording = v); });
@@ -65,6 +93,25 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted && text != _rate) setState(() => _rate = text);
     } catch (_) {}
   }
+  /// 控制層: 有互動就顯示並重計時, 播放中 3.5 秒無操作自動隱藏 (暫停時常駐)
+  void _pokeControls() {
+    if (!_controlsVisible && mounted) setState(() => _controlsVisible = true);
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (mounted && _playing && !_recording) setState(() => _controlsVisible = false);
+    });
+  }
+  void _toggleControls() {
+    if (_controlsVisible) {
+      _hideTimer?.cancel();
+      setState(() => _controlsVisible = false);
+    } else { _pokeControls(); }
+  }
+  String _fmt(Duration d) {
+    final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
+    final mm = h > 0 ? m.toString().padLeft(2, '0') : '$m';
+    return '${h > 0 ? '$h:' : ''}$mm:${s.toString().padLeft(2, '0')}';
+  }
   void _showAudioSheet() {
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
       builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -82,34 +129,34 @@ class _PlayerPageState extends State<PlayerPage> {
         const SizedBox(height: 8),
       ])));
   }
-  /// 選一條 Emby 字幕流: 文字型一律先用 Dio 把內容抓下來 (帶我們的授權/TLS),
-  /// 再以 SubtitleTrack.data 餵給 mpv — 不再讓 mpv 自己去抓網址 (v1.0.6 選了不顯示)。
-  /// 抓取失敗才退備援: 外掛用 DeliveryUrl 直載, 內嵌/圖形字幕改選 mpv 自己的軌。
+  /// 選一條 Emby 字幕流 (v1.0.8 改自渲染): 文字型字幕由 App 下載原文 (Emby 端轉 UTF-8 SRT),
+  /// 在 Dart 解析成時間軸, 播放時按位置自己上屏 — 完全繞開 mpv/libass 的字幕渲染
+  /// (v1.0.6 網址直載、v1.0.7 SubtitleTrack.data 兩條 mpv 路徑真機都選了不顯示)。
+  /// 圖形字幕 (PGS 等) 沒法文字化, 仍交回 mpv 內嵌軌; 內嵌文字軌下載失敗時也退回 mpv 軌。
   Future<void> _selectEmbySubtitle(EmbySubtitleStream s, {bool silent = false}) async {
     setState(() => _activeEmbySub = s);
     if (s.isTextBased && _client != null && _mediaSourceId != null) {
       try {
         final text = await _client!.fetchSubtitleText(
           itemId: widget.item.id, mediaSourceId: _mediaSourceId!, stream: s);
-        if (text.trim().isEmpty) throw Exception('empty');
-        await _player.setSubtitleTrack(
-          SubtitleTrack.data(text, title: s.title, language: s.language));
+        final cues = parseSubtitles(text);
+        if (cues.isEmpty) throw Exception('no cues');
+        await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
+        if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos); });
         return;
       } catch (_) { /* 落到備援 */ }
     }
     var ok = false;
-    if (s.isExternal && s.deliveryUrl != null) {
-      try {
-        await _player.setSubtitleTrack(
-          SubtitleTrack.uri(s.deliveryUrl!, title: s.title, language: s.language));
-        ok = true;
-      } catch (_) {}
-    }
-    if (!ok) ok = _selectMatchingMpvSubtitle(s);
+    if (!s.isExternal || !s.isTextBased) ok = _selectMatchingMpvSubtitle(s);
+    if (ok) { if (mounted) setState(() { _cues = const []; _subText = ''; }); }
     if (!ok && !silent && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('這條字幕載入失敗, 換一條試試')));
     }
+  }
+  void _clearSubtitles() {
+    setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
+    _player.setSubtitleTrack(SubtitleTrack.no());
   }
   /// 把 Emby 字幕流對應到 mpv 內嵌軌: 先按流序號對 id, 對不上按字幕軌順序對
   bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
@@ -134,8 +181,7 @@ class _PlayerPageState extends State<PlayerPage> {
             color: _activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
               ? AppTheme.accent2 : Colors.white38),
           title: const Text('關閉字幕'),
-          onTap: () { setState(() => _activeEmbySub = null);
-            _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); }),
+          onTap: () { _clearSubtitles(); Navigator.pop(ctx); }),
         if (_embySubs.isNotEmpty) ...[
           ..._embySubs.map((s) => ListTile(
             leading: Icon(_activeEmbySub == s ? Icons.radio_button_checked : Icons.radio_button_unchecked,
@@ -153,7 +199,7 @@ class _PlayerPageState extends State<PlayerPage> {
               color: _activeEmbySub == null && _currentTrack?.subtitle == t ? AppTheme.accent2 : Colors.white38),
             title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
             subtitle: Text(t.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
-            onTap: () { setState(() => _activeEmbySub = null);
+            onTap: () { setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
               _player.setSubtitleTrack(t); Navigator.pop(ctx); })),
           if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty)
             const ListTile(title: Text('此影片沒有可用的字幕',
@@ -238,6 +284,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // 所有清理都只用 initState 存好的欄位, 並且先停播放器再做其他事。
     _progressTimer?.cancel();
     _rateTimer?.cancel();
+    _hideTimer?.cancel();
     Duration pos = Duration.zero;
     try { pos = _player.state.position; } catch (_) {}
     try { _player.stop(); } catch (_) {}
@@ -249,55 +296,113 @@ class _PlayerPageState extends State<PlayerPage> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
-  @override Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.black,
+  Widget _circleBtn(IconData icon, String tip, VoidCallback onTap, {double size = 20}) =>
+    Material(color: Colors.black54, shape: const CircleBorder(),
+      child: IconButton(icon: Icon(icon, color: Colors.white, size: size),
+        tooltip: tip, onPressed: () { _pokeControls(); onTap(); }));
+  @override Widget build(BuildContext context) {
+    final showUi = _controlsVisible && !_recording;
+    return Scaffold(backgroundColor: Colors.black,
     body: Stack(children: [
-      Center(child: Video(controller: _vc,
-        // 錄影中關掉控制列 — 畫面上任何 UI 都會被 ReplayKit 錄進去
-        controls: _recording ? NoVideoControls : MaterialVideoControls)),
-      // 錄影中的透明手勢層: 點兩下畫面停止錄影 (不顯示任何 UI)
+      Center(child: Video(controller: _vc, controls: NoVideoControls)),
+      // 字幕自渲染層: 在影片之上、控制層之下。字幕是觀影內容不是按鈕,
+      // 錄影時照常顯示 (錄出來也會帶字幕, 與其他播放器一致); 要隱藏的是控制按鈕
+      if (_subText.isNotEmpty)
+        Positioned(left: 32, right: 32, bottom: showUi ? 96 : 34,
+          child: IgnorePointer(child: Center(child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(color: Colors.black.withOpacity(0.55),
+              borderRadius: BorderRadius.circular(6)),
+            child: Text(_subText, textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 17.5, height: 1.35,
+                fontWeight: FontWeight.w600,
+                shadows: [Shadow(color: Colors.black, blurRadius: 4)]))))),
+      // 點擊層: 單擊切換控制層顯示 (錄影中換成雙擊停止層)
+      if (!_recording) Positioned.fill(child: GestureDetector(
+        behavior: HitTestBehavior.opaque, onTap: _toggleControls,
+        child: Container(color: Colors.transparent))),
       if (_recording) Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onDoubleTap: _stopRecording,
         child: Container(color: Colors.transparent))),
-      // 返回鍵: 左上角圓形半透明按鈕 + 片名, 隨時可退出播放頁 (退出即停播, 見 dispose)
-      if (!_recording) Positioned(top: 12, left: 12, child: SafeArea(child: Row(children: [
-        Material(color: Colors.black54, shape: const CircleBorder(),
-          child: IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 20),
-            tooltip: '返回',
-            onPressed: () => Navigator.of(context).pop())),
-        const SizedBox(width: 10),
-        ConstrainedBox(constraints: const BoxConstraints(maxWidth: 320),
-          child: Text(widget.item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600,
-              shadows: [Shadow(color: Colors.black87, blurRadius: 6)]))),
-      ]))),
-      // 右上工具列: 即時速率 + 音軌 + 字幕 + 錄製 (錄影中整列隱藏, 不入鏡)
-      if (!_recording) Positioned(top: 12, right: 12, child: SafeArea(child: Row(children: [
-        if (_rate.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-          child: Row(children: [const Icon(Icons.arrow_downward, color: Colors.lightGreenAccent, size: 11),
-            const SizedBox(width: 3),
-            Text(_rate, style: const TextStyle(color: Colors.white, fontSize: 11.5))])),
-        const SizedBox(width: 8),
-        Material(color: Colors.black54, shape: const CircleBorder(),
-          child: IconButton(icon: const Icon(Icons.audiotrack, color: Colors.white, size: 19),
-            tooltip: '音軌', onPressed: _showAudioSheet)),
-        const SizedBox(width: 8),
-        Material(color: Colors.black54, shape: const CircleBorder(),
-          child: IconButton(icon: const Icon(Icons.subtitles, color: Colors.white, size: 19),
-            tooltip: '字幕', onPressed: _showSubtitleSheet)),
-        const SizedBox(width: 8),
-        if (_recording) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-          child: const Row(children: [Icon(Icons.circle, color: Colors.red, size: 10),
-            SizedBox(width: 6), Text('REC', style: TextStyle(color: Colors.white, fontSize: 12))])),
-        const SizedBox(width: 8),
-        FloatingActionButton.small(
-          heroTag: 'record', backgroundColor: _recording ? Colors.red : Colors.white24,
-          onPressed: _toggleRecord,
-          child: Icon(_recording ? Icons.stop : Icons.fiber_manual_record, color: Colors.white)),
-      ]))),
+      // 緩衝中轉圈 (控制層隱藏時也看得到)
+      if (_buffering && !_recording && !showUi)
+        const Center(child: CircularProgressIndicator(color: Colors.white70)),
+      if (showUi) ...[
+        // 頂欄: 返回+片名 | 速率/音軌/字幕/錄製
+        Positioned(top: 0, left: 0, right: 0, child: Container(
+          decoration: const BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [Colors.black87, Colors.transparent])),
+          child: SafeArea(child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 18),
+            child: Row(children: [
+              _circleBtn(Icons.arrow_back_ios_new, '返回', () => Navigator.of(context).pop()),
+              const SizedBox(width: 10),
+              Expanded(child: Text(widget.item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600,
+                  shadows: [Shadow(color: Colors.black87, blurRadius: 6)]))),
+              if (_rate.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
+                child: Row(children: [const Icon(Icons.arrow_downward, color: Colors.lightGreenAccent, size: 11),
+                  const SizedBox(width: 3),
+                  Text(_rate, style: const TextStyle(color: Colors.white, fontSize: 11.5))])),
+              const SizedBox(width: 8),
+              _circleBtn(Icons.audiotrack, '音軌', _showAudioSheet, size: 19),
+              const SizedBox(width: 8),
+              _circleBtn(Icons.subtitles, '字幕', _showSubtitleSheet, size: 19),
+              const SizedBox(width: 8),
+              FloatingActionButton.small(
+                heroTag: 'record', backgroundColor: Colors.white24,
+                onPressed: _toggleRecord,
+                child: const Icon(Icons.fiber_manual_record, color: Colors.white)),
+            ]))))),
+        // 中央: 後退10秒 / 播放暫停 / 前進10秒 (緩衝時改轉圈)
+        Center(child: _buffering
+          ? const CircularProgressIndicator(color: Colors.white70)
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+              _circleBtn(Icons.replay_10, '後退 10 秒', () {
+                final t = _pos - const Duration(seconds: 10);
+                _player.seek(t < Duration.zero ? Duration.zero : t);
+              }, size: 30),
+              const SizedBox(width: 34),
+              Material(color: Colors.black54, shape: const CircleBorder(),
+                child: IconButton(
+                  iconSize: 44,
+                  icon: Icon(_playing ? Icons.pause : Icons.play_arrow, color: Colors.white),
+                  onPressed: () { _pokeControls(); _player.playOrPause(); })),
+              const SizedBox(width: 34),
+              _circleBtn(Icons.forward_10, '前進 10 秒', () {
+                final t = _pos + const Duration(seconds: 10);
+                _player.seek(_dur > Duration.zero && t > _dur ? _dur : t);
+              }, size: 30),
+            ])),
+        // 底欄: 時間 / 進度條 / 總長
+        Positioned(bottom: 0, left: 0, right: 0, child: Container(
+          decoration: const BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.bottomCenter, end: Alignment.topCenter,
+            colors: [Colors.black87, Colors.transparent])),
+          child: SafeArea(child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            child: Row(children: [
+              Text(_fmt(_pos), style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+              Expanded(child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                  activeTrackColor: Colors.redAccent, inactiveTrackColor: Colors.white30,
+                  thumbColor: Colors.redAccent),
+                child: Slider(
+                  value: _dur > Duration.zero
+                    ? (_pos.inMilliseconds / _dur.inMilliseconds).clamp(0.0, 1.0) : 0.0,
+                  onChanged: _dur > Duration.zero ? (v) {
+                    _pokeControls();
+                    _player.seek(Duration(milliseconds: (v * _dur.inMilliseconds).round()));
+                  } : null))),
+              Text(_fmt(_dur), style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+            ]))))),
+      ],
     ]));
+  }
 }
 void unawaited(Future<void> f) {}
