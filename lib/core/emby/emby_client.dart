@@ -126,22 +126,38 @@ class EmbyClient {
     required String itemId, required String mediaSourceId,
     required EmbySubtitleStream stream,
   }) async {
+    // 第二道防線: 圖形字幕 (PGS 等位圖) 無法轉 SRT, Emby 會回 200、0 位元組;
+    // 即使呼叫端守衛被繞過, 這裡也不該憑空造 SRT 候選去請求
+    if (!stream.isTextBased) {
+      throw Exception('圖形字幕 (${stream.codec}) 無法轉 SRT');
+    }
     const fmtMap = {'subrip': 'srt', 'srt': 'srt', 'ass': 'ass', 'ssa': 'ssa',
       'webvtt': 'vtt', 'vtt': 'vtt', 'mov_text': 'srt', 'text': 'srt', 'tx3g': 'srt'};
-    final origFmt = fmtMap[(stream.codec ?? '').toLowerCase()] ?? 'srt';
+    // 不再預設回落 'srt': 未知格式 origFmt 為 null 時不生成第 4 候選
+    final String? origFmt = fmtMap[(stream.codec ?? '').toLowerCase()];
     String built(String fmt) => '${account.serverUrl}/Videos/$itemId/$mediaSourceId'
       '/Subtitles/${stream.index}/Stream.$fmt?api_key=${account.accessToken}';
     final candidates = <({String label, String url})>[];
-    final seen = <String>{};
-    void add(String label, String url) { if (seen.add(url)) candidates.add((label: label, url: url)); }
+    final errors = <String>[];
+    final seen = <String, String>{};
+    // 去重時留痕: 被丟棄的候選也記入 errors (標註與哪條 URL 相同),
+    // 否則診斷永遠只顯示 2 條, 使用者會誤以為只試了 2 條
+    void add(String label, String url) {
+      final existing = seen[url];
+      if (existing == null) {
+        seen[url] = label;
+        candidates.add((label: label, url: url));
+      } else {
+        errors.add('$label: 與「$existing」URL 相同，已跳過');
+      }
+    }
     if (stream.deliveryUrl != null) {
       add('伺服器網址轉SRT', stream.deliveryUrl!.replaceAll(RegExp(r'Stream\.[A-Za-z0-9]+'), 'Stream.srt'));
     }
     add('標準端點SRT', built('srt'));
     if (stream.deliveryUrl != null) add('伺服器網址原格式', stream.deliveryUrl!);
-    add('標準端點原格式', built(origFmt));
+    if (origFmt != null) add('標準端點原格式', built(origFmt));
     final ok = <({String label, String text})>[];
-    final errors = <String>[];
     for (final c in candidates) {
       try {
         final r = await _dio.get<List<int>>(c.url,

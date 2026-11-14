@@ -215,10 +215,12 @@ class EmbySubtitleStream {
   final String? deliveryUrl;     // 已補成絕對網址 (含 api_key), 可能為 null
   const EmbySubtitleStream({required this.index, required this.title, this.language,
     this.codec, required this.isExternal, required this.isDefault, this.deliveryUrl});
-  /// PGS / VobSub 等圖形字幕沒辦法走文字下載路徑, 只能交回 mpv 內嵌軌選取
+  /// PGS / VobSub 等圖形字幕沒辦法走文字下載路徑, 只能交回 mpv 內嵌軌選取.
+  /// 白名單: 只有明確的文字格式才算文字; 未知 codec (含 null / 空 / 'pgs' 等)
+  /// 一律判非文字, 寧可走 mpv 也不誤試 SRT 下載 (舊黑名單預設「未知即文字」是反的).
   bool get isTextBased {
-    final c = (codec ?? '').toLowerCase();
-    return !{'pgssub', 'dvdsub', 'vobsub', 'hdmv_pgs_subtitle', 'dvb_subtitle', 'xsub'}.contains(c);
+    const text = {'subrip', 'srt', 'ass', 'ssa', 'vtt', 'webvtt', 'mov_text', 'tx3g', 'text'};
+    return text.contains((codec ?? '').toLowerCase());
   }
 }
 

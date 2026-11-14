@@ -32,6 +32,10 @@ class _PlayerPageState extends State<PlayerPage> {
   List<EmbySubtitleStream> _embySubs = [];
   EmbySubtitleStream? _activeEmbySub;
   EmbySubtitleStream? _pendingMpvSub; // 已選但等 mpv 軌道清單就緒才對軌的內嵌字幕
+  // mpv 選軌驗證 / 重試狀態: 只有讀回 sid 才算生效, 失敗重試用
+  int _mpvRetryCount = 0;
+  EmbySubtitleStream? _lastMpvSub;
+  SubtitleTrack? _lastMpvTrack;
   String? _mediaSourceId;
   // 字幕自渲染 (不走 mpv 字幕渲染): 解析後的時間軸 + 當前應顯示的文字
   List<SubCue> _cues = const [];
@@ -79,14 +83,10 @@ class _PlayerPageState extends State<PlayerPage> {
         if (inv != _mpvInv && mounted) setState(() => _mpvInv = inv);
       }
       // 軌道清單剛到齊: 補套用先前選好的內嵌字幕 (起播當下軌道還沒載入, 直接對軌會失敗)
+      // 只有驗證通過才清 pending、才顯示「已開啟」; 失敗則保留 pending, 等重試
       final pending = _pendingMpvSub;
       if (pending != null && t.subtitle.isNotEmpty) {
-        if (_selectMatchingMpvSubtitle(pending)) {
-          _pendingMpvSub = null;
-          setState(() { _cues = const []; _subText = '';
-            _subDiag = '已套用內嵌字幕: ${pending.title} (軌道就緒後對上)'; });
-          _showSubBanner('字幕已開啟: ${pending.title}');
-        }
+        unawaited(_applyPendingMpvSub(pending));
       }
     });
     _player.stream.track.listen((t) { if (mounted) setState(() => _currentTrack = t); });
@@ -167,7 +167,9 @@ class _PlayerPageState extends State<PlayerPage> {
   /// (v1.0.6 網址直載、v1.0.7 SubtitleTrack.data 兩條 mpv 路徑真機都選了不顯示)。
   /// 圖形字幕 (PGS 等) 沒法文字化, 仍交回 mpv 內嵌軌; 內嵌文字軌下載失敗時也退回 mpv 軌。
   Future<void> _selectEmbySubtitle(EmbySubtitleStream s, {bool silent = false}) async {
-    setState(() { _activeEmbySub = s; _subDiag = '下載中: ${s.title}…'; });
+    // _activeEmbySub 只在驗證通過後才賦值: 選中意圖不等於實際生效,
+    // 避免單選框 / 橫幅先顯示已開啟、實際 sid 卻是 no
+    setState(() { _subDiag = '下載中: ${s.title}…'; });
     if (s.isTextBased && _client != null && _mediaSourceId != null) {
       try {
         final cands = await _client!.fetchSubtitleCandidates(
@@ -176,8 +178,9 @@ class _PlayerPageState extends State<PlayerPage> {
           final cues = parseSubtitles(c.text);
           if (cues.isNotEmpty) {
             _pendingMpvSub = null;
+            _lastMpvSub = null; _lastMpvTrack = null; _mpvRetryCount = 0;
             await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
-            if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos);
+            if (mounted) setState(() { _activeEmbySub = s; _cues = cues; _subText = cueTextAt(cues, _pos);
               _subDiag = '已載入 (${c.label}): 共 ${cues.length} 條'; });
             return;
           }
@@ -198,57 +201,120 @@ class _PlayerPageState extends State<PlayerPage> {
         _pendingMpvSub = s;
         if (mounted) setState(() =>
           _subDiag = '已選「${s.title}」, 等播放器軌道就緒後自動套用…');
-        Future.delayed(const Duration(milliseconds: 2500), () {
+        Future.delayed(const Duration(milliseconds: 2500), () async {
           if (mounted && _pendingMpvSub == s &&
-              _selectMatchingMpvSubtitle(s)) {
+              await _selectMatchingMpvSubtitle(s)) {
+            if (!mounted || _pendingMpvSub != s) return;
             _pendingMpvSub = null;
-            setState(() { _cues = const []; _subText = '';
+            setState(() { _activeEmbySub = s; _cues = const []; _subText = '';
               _subDiag = '已套用內嵌字幕: ${s.title}'; });
+            _showSubBanner('字幕已開啟: ${s.title}');
           }
+          // 失敗則保留 pending, 由 _verifyMpvSub 重試或下一次 tracks 更新再試
         });
         return;
       }
-      ok = _selectMatchingMpvSubtitle(s);
+      ok = await _selectMatchingMpvSubtitle(s);
     }
-    if (ok) { if (mounted) setState(() { _cues = const []; _subText = '';
-      _subDiag = '改用播放器內嵌字幕軌顯示'; }); }
+    if (ok) {
+      if (mounted) setState(() { _activeEmbySub = s; _cues = const []; _subText = '';
+        _subDiag = '改用播放器內嵌字幕軌顯示'; });
+      _showSubBanner('字幕已開啟: ${s.title}');
+    }
     if (!ok && !silent && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_subDiag)));
     }
   }
   void _clearSubtitles() {
     _pendingMpvSub = null;
+    _lastMpvSub = null; _lastMpvTrack = null; _mpvRetryCount = 0;
     setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
     _player.setSubtitleTrack(SubtitleTrack.no());
   }
-  /// 把 Emby 字幕流對應到 mpv 內嵌軌: 先按流序號對 id, 對不上按字幕軌順序對
-  /// 套用 mpv 字幕軌: 除了 media_kit 的 setSubtitleTrack, 再直接寫 mpv 的 sid 屬性
-  /// 並強制 sub-visibility=yes — 繞開任何上層狀態同步問題, 軌選了就必須顯示
-  void _forceMpvSub(SubtitleTrack t) {
-    unawaited(_player.setSubtitleTrack(t));
+  /// 補套用 pending 的內嵌字幕: 只有驗證通過才清 pending、才顯示「已開啟」.
+  /// 失敗則保留 pending, 由 _verifyMpvSub 重試或下一次 tracks 更新再試.
+  Future<void> _applyPendingMpvSub(EmbySubtitleStream s) async {
+    if (!mounted || _pendingMpvSub != s) return;
+    if (await _selectMatchingMpvSubtitle(s)) {
+      if (!mounted || _pendingMpvSub != s) return;
+      _pendingMpvSub = null;
+      _lastMpvSub = null; _lastMpvTrack = null; _mpvRetryCount = 0;
+      setState(() { _activeEmbySub = s; _cues = const []; _subText = '';
+        _subDiag = '已套用內嵌字幕: ${s.title} (軌道就緒後對上)'; });
+      _showSubBanner('字幕已開啟: ${s.title}');
+    }
+  }
+  /// 套用 mpv 字幕軌並驗證是否真的生效 (可等待、可驗證, 不再吞錯誤).
+  /// 只留一路設定: await setSubtitleTrack, 不再與直寫 sid 並發 (兩路並發會互相覆蓋,
+  /// 且任一路失敗都被 unawaited + catchError 吞掉, 呼叫方永遠以為成功).
+  /// 等 300ms 後讀回 sid, 再設 sub-visibility=yes, 再讀回 sid,
+  /// 與 t.id 及 current-tracks/sub/id 交叉核對, 只有一致才算生效.
+  Future<bool> _forceMpvSub(SubtitleTrack t) async {
+    try {
+      await _player.setSubtitleTrack(t);
+    } catch (_) {
+      return false;
+    }
+    await Future.delayed(const Duration(milliseconds: 300));
     try {
       final platform = _player.platform as dynamic;
-      unawaited(platform.setProperty('sid', t.id).catchError((_) {}));
-      unawaited(platform.setProperty('sub-visibility', 'yes').catchError((_) {}));
-    } catch (_) {}
-    // 0.9 秒後把播放器核心的實際狀態讀回來寫進診斷 — 「有套用」不等於「真的生效」
-    Future.delayed(const Duration(milliseconds: 900), _verifyMpvSub);
+      await platform.setProperty('sub-visibility', 'yes');
+      final sid = '${await platform.getProperty('sid')}';
+      var cur = '';
+      try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
+      if (mounted) setState(() => _actualState =
+        'sid=$sid 可見=yes 目前字幕軌=${cur.isEmpty ? '?' : cur}');
+      return sid == t.id && (cur.isEmpty || cur == t.id);
+    } catch (_) {
+      return false;
+    }
   }
+  /// 把播放器核心的實際狀態讀回來寫進診斷 — 「有套用」不等於「真的生效」.
+  /// 讀到 sid=no 且仍有未完成的 mpv 選軌嘗試時, 最多再試 2 次 (間隔 500ms / 1s);
+  /// 仍失敗則清空 _activeEmbySub、不顯示「字幕已開啟」, 改顯示失敗橫幅.
   Future<void> _verifyMpvSub() async {
     if (!mounted) return;
+    String sid = '', vis = '', cur = '';
     try {
       final platform = _player.platform as dynamic;
-      final sid = await platform.getProperty('sid');
-      final vis = await platform.getProperty('sub-visibility');
-      var cur = '';
-      try { cur = await platform.getProperty('current-tracks/sub/id'); } catch (_) {}
+      sid = '${await platform.getProperty('sid')}';
+      vis = '${await platform.getProperty('sub-visibility')}';
+      try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
       if (mounted) setState(() => _actualState =
         'sid=$sid 可見=$vis 目前字幕軌=${cur.isEmpty ? '?' : cur}');
     } catch (e) {
       if (mounted) setState(() => _actualState = '狀態讀回失敗: $e');
+      return;
     }
+    if (sid != 'no') { _mpvRetryCount = 0; return; }
+    final retrySub = _lastMpvSub;
+    final retryTrack = _lastMpvTrack;
+    if (retrySub == null || retryTrack == null) return;
+    if (_mpvRetryCount < 2) {
+      final delayMs = _mpvRetryCount == 0 ? 500 : 1000;
+      _mpvRetryCount++;
+      await Future.delayed(Duration(milliseconds: delayMs));
+      if (!mounted || _lastMpvSub != retrySub) return;
+      if (await _forceMpvSub(retryTrack)) {
+        _mpvRetryCount = 0;
+        _pendingMpvSub = null;
+        _lastMpvSub = null; _lastMpvTrack = null;
+        if (mounted) setState(() { _activeEmbySub = retrySub; _cues = const []; _subText = '';
+          _subDiag = '已套用內嵌字幕: ${retrySub.title} (重試後生效)'; });
+        _showSubBanner('字幕已開啟: ${retrySub.title}');
+        return;
+      }
+      await _verifyMpvSub();
+      return;
+    }
+    // 重試用完仍是 sid=no: 不再假裝已開啟
+    _mpvRetryCount = 0;
+    _lastMpvSub = null; _lastMpvTrack = null;
+    if (mounted) setState(() { _activeEmbySub = null;
+      _subDiag = '已選「${retrySub.title}」但播放器未生效 (sid=no)，請重試或換軌'; });
+    _showSubBanner('字幕未生效 (sid=no)，請重試或換軌');
   }
-  bool _selectMatchingMpvSubtitle(EmbySubtitleStream s) {
+  Future<bool> _selectMatchingMpvSubtitle(EmbySubtitleStream s) async {
     final tracks = _subTracks.where((t) => t.id != 'no' && t.id != 'auto').toList();
     if (tracks.isEmpty) return false;
     // 1) 語言/標題評分: mpv 軌帶語言與標題元數據, 對得上就用它 (最可靠)
@@ -267,16 +333,29 @@ class _PlayerPageState extends State<PlayerPage> {
       if (tt.isNotEmpty && tt.length > 2 && s.title.toLowerCase().contains(tt)) score += 1;
       if (score > bestScore) { bestScore = score; best = t; }
     }
-    if (best != null && bestScore >= 3) { _forceMpvSub(best); return true; }
+    if (best != null && bestScore >= 3) {
+      _lastMpvSub = s; _lastMpvTrack = best;
+      if (await _forceMpvSub(best)) return true;
+    }
     // 2) 位置對應: mpv 只列內嵌軌且順序同容器流序 — 用 Emby「內嵌字幕」子集的位置對
     final embedded = _embySubs.where((e) => !e.isExternal).toList();
     final pos = embedded.indexOf(s);
-    if (pos >= 0 && pos < tracks.length) { _forceMpvSub(tracks[pos]); return true; }
+    if (pos >= 0 && pos < tracks.length) {
+      _lastMpvSub = s; _lastMpvTrack = tracks[pos];
+      if (await _forceMpvSub(tracks[pos])) return true;
+    }
     // 3) mpv 全域軌號與 Emby 流序號差一位的情況
     for (final t in tracks) {
-      if (int.tryParse(t.id) == s.index + 1) { _forceMpvSub(t); return true; }
+      if (int.tryParse(t.id) == s.index + 1) {
+        _lastMpvSub = s; _lastMpvTrack = t;
+        if (await _forceMpvSub(t)) return true;
+      }
     }
-    return false;
+    // 三路都未驗證通過: 交給 _verifyMpvSub 重試 (最多 2 次); 重試成功會設定
+    // _activeEmbySub, 以它作為最終結果, 失敗則保留 _lastMpvSub 供下次重試
+    _lastMpvSub = s;
+    await _verifyMpvSub();
+    return _activeEmbySub == s;
   }
   void _showSubtitleSheet() {
     // 開選單當下再讀回一次播放器實際狀態 — 截圖裡的「實際狀態」永遠是最新值, 不受套用時機影響
@@ -365,7 +444,15 @@ class _PlayerPageState extends State<PlayerPage> {
         allSubs.where(isZh).firstOrNull;
       if (pick != null && mounted) {
         await _selectEmbySubtitle(pick, silent: true);
-        if (mounted) _showSubBanner('字幕狀態: $_subDiag');
+        // 只在驗證通過後顯示橫幅; pending 階段不顯示「已開啟」類文案,
+        // 等軌道就緒由 tracks 監聽驗證通過後再顯示; 失敗則顯示失敗橫幅
+        if (mounted) {
+          if (_activeEmbySub == pick) {
+            _showSubBanner('字幕已開啟: ${pick.title}');
+          } else if (_pendingMpvSub != pick) {
+            _showSubBanner('字幕未生效: $_subDiag');
+          }
+        }
       }
       else if (mounted) setState(() =>
         _subDiag = '有 ${allSubs.length} 條字幕但未標預設/中文, 請在字幕選單手動選 (選單會顯示載入結果)');
