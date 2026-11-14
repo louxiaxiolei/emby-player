@@ -138,17 +138,17 @@ class EmbyClient {
     String built(String fmt) => '${account.serverUrl}/Videos/$itemId/$mediaSourceId'
       '/Subtitles/${stream.index}/Stream.$fmt?api_key=${account.accessToken}';
     final candidates = <({String label, String url})>[];
-    final errors = <String>[];
+    final errors = <String>[]; // 只記真正的請求失敗（空內容 / HTTP 錯誤）
+    final skipped = <String>[]; // 去重跳過的候選：只是同一 URL，不算失敗，
+    // 不放進最終拋出的錯誤，否則橫幅會被「已跳過」洗版、看不到真正原因
     final seen = <String, String>{};
-    // 去重時留痕: 被丟棄的候選也記入 errors (標註與哪條 URL 相同),
-    // 否則診斷永遠只顯示 2 條, 使用者會誤以為只試了 2 條
     void add(String label, String url) {
       final existing = seen[url];
       if (existing == null) {
         seen[url] = label;
         candidates.add((label: label, url: url));
       } else {
-        errors.add('$label: 與「$existing」URL 相同，已跳過');
+        skipped.add('$label: 與「$existing」URL 相同，已跳過');
       }
     }
     if (stream.deliveryUrl != null) {
@@ -171,7 +171,9 @@ class EmbyClient {
         errors.add('${c.label}: ${e.toString().split('\n').first}');
       }
     }
-    if (ok.isEmpty) throw Exception(errors.join(' | '));
+    if (ok.isEmpty) throw Exception(errors.isEmpty
+      ? '無可用候選 URL（${skipped.join('；')}）'
+      : errors.join(' | '));
     return ok;
   }
 
