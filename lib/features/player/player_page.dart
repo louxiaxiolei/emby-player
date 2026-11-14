@@ -60,6 +60,7 @@ class _PlayerPageState extends State<PlayerPage> {
   int _lastPosBucket = -1;
   String _rate = '';
   Timer? _rateTimer;
+  Timer? _subRetry; // [改] 新增: 字幕軌重試計時器
 
   @override void initState() { super.initState();
     _client = context.read<AccountController>().client;
@@ -193,17 +194,24 @@ class _PlayerPageState extends State<PlayerPage> {
     var ok = false;
     if (!s.isExternal || !s.isTextBased) {
       if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty) {
-        // mpv 軌道清單還沒到 (起播瞬間): 先記下, 軌道一到由 tracks 監聽補套用;
-        // 另外 2.5 秒後再補試一次 (避免監聽沒觸發)
+        // mpv 軌道清單還沒到 (起播瞬間): 先記下, 軌道一到由 tracks 監聽補套用
         _pendingMpvSub = s;
         if (mounted) setState(() =>
           _subDiag = '已選「${s.title}」, 等播放器軌道就緒後自動套用…');
-        Future.delayed(const Duration(milliseconds: 2500), () {
-          if (mounted && _pendingMpvSub == s &&
-              _selectMatchingMpvSubtitle(s)) {
-            _pendingMpvSub = null;
+        // [改] 每秒重試, 最多 20 秒 (遠端大檔的內嵌軌要等 demuxer 讀到才會出現)
+        _subRetry?.cancel();
+        var tries = 0;
+        _subRetry = Timer.periodic(const Duration(seconds: 1), (tm) {
+          tries++;
+          if (!mounted || _pendingMpvSub != s) { tm.cancel(); return; }
+          if (_selectMatchingMpvSubtitle(s)) {
+            _pendingMpvSub = null; tm.cancel();
             setState(() { _cues = const []; _subText = '';
               _subDiag = '已套用內嵌字幕: ${s.title}'; });
+          } else if (tries >= 20) {
+            tm.cancel();
+            setState(() => _subDiag = '播放器沒有識別到任何字幕軌 — 目前很可能是轉碼/轉封裝播放, '
+              'PGS 圖形字幕在轉碼時被丟棄。請在 Emby 端改用原檔直連。');
           }
         });
         return;
@@ -337,6 +345,7 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('demuxer-max-bytes', '67108864');
     await platform.setProperty('demuxer-readahead-secs', '10');
     await platform.setProperty('network-timeout', '10');
+    await platform.setProperty('sub-visibility', 'yes'); // [改] 開播就強制字幕可見
     final source = await PlaybackResolver(ctrl.active!).resolve(widget.item.id);
     if (mounted) setState(() {
       _embySubs = source.subtitleStreams; _mediaSourceId = source.mediaSourceId;
@@ -423,6 +432,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // 所有清理都只用 initState 存好的欄位, 並且先停播放器再做其他事。
     _progressTimer?.cancel();
     _rateTimer?.cancel();
+    _subRetry?.cancel(); // [改] 離開頁面時取消字幕重試
     _hideTimer?.cancel();
     _bannerTimer?.cancel();
     Duration pos = Duration.zero;
