@@ -40,10 +40,10 @@ class _PlayerPageState extends State<PlayerPage> {
   // 事件每次都重入，是重試風暴的來源。
   static const int _kMpvMaxAttempts = 3;
   int _mpvAttemptCount = 0;
-  int _mpvWaitCount = 0; // 等軌道就緒的次數（不計入上面 3 次選軌預算），上限 5 次約 7.5 秒
   int _mpvGeneration = 0;
   bool _mpvApplying = false;
   Timer? _mpvRetryTimer; // 唯一延遲重試定時器：可取消，成功/失敗收尾/換軌時取消
+  String _trackListRaw = ''; // 直接讀回的 mpv track-list 原始值（診斷用，截斷顯示）
   String _lastMpvTrackIds = ''; // 上次 tracks 事件的軌道 id 集合簽名
   String _mpvAttempts = ''; // 每次選軌嘗試記錄（候選 id → 讀回 sid），供診斷區顯示
   String _mpvError = ''; // 最近一次 mpv 錯誤（stream.error）
@@ -86,7 +86,11 @@ class _PlayerPageState extends State<PlayerPage> {
       [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 起播加速: mpv 低延遲設定 — 小初始緩衝先出畫面, 背景再續填
-    _player = Player(configuration: const PlayerConfiguration(bufferSize: 32 * 1024 * 1024));
+    // libass: true — 開啟 mpv 的 libass 字幕渲染；未開時 media_kit 初始化會把
+    // sub-visibility 設成 no（真機診斷：sid=auto、可見=no），PGS 內嵌軌就算
+    // 選上也看不到，是獨立於選軌的第二重阻斷。
+    _player = Player(configuration: const PlayerConfiguration(
+      libass: true, bufferSize: 32 * 1024 * 1024));
     _vc = VideoController(_player);
     _player.stream.tracks.listen((t) {
       if (!mounted) return;
@@ -202,7 +206,6 @@ class _PlayerPageState extends State<PlayerPage> {
     // 新一次選軌：舊的異步重試鏈作廢（代際 +1、預算歸零、取消待定定時器）。
     _mpvGeneration++;
     _mpvAttemptCount = 0;
-    _mpvWaitCount = 0;
     _mpvAttempts = '';
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     // _activeEmbySub 只在驗證通過後才賦值: 選中意圖不等於實際生效,
@@ -241,17 +244,14 @@ class _PlayerPageState extends State<PlayerPage> {
     // 注意：外掛文字軌沒有內嵌軌可退，下載失敗就是最終結果（不進 mpv 分支）。
     var ok = false;
     if (!s.isExternal || !s.isTextBased) {
-      if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty) {
-        // mpv 軌道清單還沒到（起播瞬間，mpv 還在探測遠端檔案）：
-        // 先記下 pending，軌道一到由 tracks 監聽補套用（只在軌道 id
-        // 集合真正變化時觸發一次）；2.5 秒定時器只是備份，可取消。
-        _pendingMpvSub = s;
-        _lastMpvSub = s;
-        if (mounted) setState(() =>
-          _subDiag = '已選「${s.title}」, 等播放器軌道就緒後自動套用…');
-        _scheduleMpvRetry(s, const Duration(milliseconds: 2500));
-        return;
-      }
+      // 軌道清單還沒到也不再干等 2.5 秒：直接進統一入口，裡面會用 Emby
+      // index+1 構造候選 sid 直接探測（見 _tryApplyMpvSub），一次就能
+      // 區分「流裡根本無軌（轉碼）」vs「Dart 軌道流沒送達」。
+      // pending 照常記下，軌道到齊時 tracks 監聽還會補套用。
+      _pendingMpvSub = s;
+      _lastMpvSub = s;
+      if (mounted) setState(() =>
+        _subDiag = '已選「${s.title}」，正在探測播放器字幕軌…');
       ok = await _tryApplyMpvSub(s);
     }
     // 成功時的 _activeEmbySub / 橫幅已由 _onMpvSubApplied 處理，這裡不再重複顯示。
@@ -264,7 +264,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _mpvGeneration++;
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     _pendingMpvSub = null;
-    _lastMpvSub = null; _lastMpvTrack = null; _mpvAttemptCount = 0; _mpvWaitCount = 0; _mpvAttempts = '';
+    _lastMpvSub = null; _lastMpvTrack = null; _mpvAttemptCount = 0; _mpvAttempts = '';
     setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
     _player.setSubtitleTrack(SubtitleTrack.no());
   }
@@ -276,7 +276,10 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// 選軌唯一入口（單飛守衛 + 總預算 + 代際）：_initPlayback、tracks 監聽、
   /// 延遲重試三路觸發源全部走這裡，不再各自直接調 _selectMatchingMpvSubtitle。
-  /// - 軌道未到（_subTracks 空）：不計預算，只約一次延遲重試（等 tracks 來）；
+  /// - 軌道未到（_subTracks 空）：不再干等，直接探測——用 Emby index+1 構造
+  ///   候選 sid（預設軌 #2 → sid=3）直接調 setSubtitleTrack 並讀回驗證，
+  ///   同時把 mpv 的 track-list 原始值讀回寫進診斷區；一次就能區分「流裡
+  ///   根本無軌（轉碼 HLS）」vs「Dart 軌道流沒送達」。探測計入總嘗試預算；
   /// - 預算用完：直接收尾失敗，不再嘗試；
   /// - 失敗：由 _verifyMpvSub 讀回實際狀態，預算還有就約一次延遲重試，
   ///   否則收尾失敗。重試永遠是「延遲定時器觸發」，不遞歸、不立即重入。
@@ -284,26 +287,41 @@ class _PlayerPageState extends State<PlayerPage> {
     if (!mounted) return false;
     final gen = _mpvGeneration;
     if (_mpvApplying) return false; // 單飛：已有鏈在跑，本次觸發丟棄（之後的事件/定時器會再觸發）
-    if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty) {
-      // 軌道未到不計選軌預算，但等軌次數本身有上限（5 次），否則 1 秒定時器
-      // 會在軌道永遠不到時無限循環。
-      _mpvWaitCount++;
-      if (_mpvWaitCount > 5) {
-        _finalizeMpvFailure(s, '播放器軌道遲遲未就緒（已等 $_mpvWaitCount 次）');
-        return false;
-      }
-      _scheduleMpvRetry(s, const Duration(milliseconds: 1000));
-      return false;
+    // 軌道清單還沒送到 Dart（真機診斷：_subTracks 始終為空、_forceMpvSub
+    // 一次都沒執行過）：先把 mpv 的 track-list 原始值讀回寫進診斷區。
+    final tracksEmpty =
+      _subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty;
+    if (tracksEmpty) {
+      try {
+        final platform = _player.platform as dynamic;
+        final raw = '${await platform.getProperty('track-list')}';
+        if (mounted) {
+          setState(() => _trackListRaw =
+            raw.length > 600 ? '${raw.substring(0, 600)}…' : raw);
+        }
+      } catch (_) {}
     }
     if (_mpvAttemptCount >= _kMpvMaxAttempts) {
-      _finalizeMpvFailure(s, '已達重試上限 ($_kMpvMaxAttempts 次)');
+      await _finalizeMpvFailure(s, tracksEmpty
+        ? '播放器軌道未到，直接探測已達上限'
+        : '已達重試上限 ($_kMpvMaxAttempts 次)');
       return false;
     }
     _mpvApplying = true;
     _mpvAttemptCount++;
     try {
       _lastMpvSub = s;
-      final ok = await _selectMatchingMpvSubtitle(s);
+      final bool ok;
+      if (tracksEmpty) {
+        // 直接探測：Dart 側沒有軌道可對，用 Emby 流序號 +1 當 mpv 全域軌號。
+        // 只傳 id 構造 SubtitleTrack：media_kit 1.1.x 的 title/language 是
+        // 具名參數，1.2.x 改成位置參數，只傳 id 兩版都能編譯。
+        final probe = SubtitleTrack('${s.index + 1}');
+        _lastMpvTrack = probe;
+        ok = await _forceMpvSub(probe);
+      } else {
+        ok = await _selectMatchingMpvSubtitle(s);
+      }
       if (!mounted || gen != _mpvGeneration) return false;
       if (ok) {
         _onMpvSubApplied(s);
@@ -345,15 +363,26 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// 選軌最終失敗收尾：取消待定重試、清 pending（不再保留，避免 tracks
   /// 事件無限重入）、預算標記耗盡、顯示失敗橫幅與診斷原因。
-  void _finalizeMpvFailure(EmbySubtitleStream? s, String reason) {
+  /// 失敗橫幅/診斷帶實測值，不再寫死 (sid=no)：實測 sid 可能是 auto/no/
+  /// 數字；讀不到時才退回上次讀回的 _actualState。
+  Future<void> _finalizeMpvFailure(EmbySubtitleStream? s, String reason) async {
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     _mpvAttemptCount = _kMpvMaxAttempts; // 標記預算耗盡，遲到的定時器不再約重試
     if (s != null && _pendingMpvSub == s) _pendingMpvSub = null;
     _lastMpvSub = null; _lastMpvTrack = null;
+    var sid = '', cur = '';
+    try {
+      final platform = _player.platform as dynamic;
+      sid = '${await platform.getProperty('sid')}';
+      try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
+    } catch (_) {}
+    final state = sid.isEmpty
+      ? (_actualState.isEmpty ? 'sid=?' : _actualState)
+      : 'sid=$sid 目前字幕軌=${cur.isEmpty ? '?' : cur}';
     if (mounted && s != null) {
       setState(() { _activeEmbySub = null;
-        _subDiag = '已選「${s.title}」但播放器未生效 (sid=no)，請重試或換軌（$reason）'; });
-      _showSubBanner('字幕未生效 (sid=no)，請重試或換軌');
+        _subDiag = '已選「${s.title}」但播放器未生效（$state），請重試或換軌（$reason）'; });
+      _showSubBanner('字幕未生效（$state），請重試或換軌');
     }
   }
 
@@ -383,10 +412,13 @@ class _PlayerPageState extends State<PlayerPage> {
       final platform = _player.platform as dynamic;
       await platform.setProperty('sub-visibility', 'yes');
       final sid = '${await platform.getProperty('sid')}';
-      var cur = '';
+      var cur = '', vis = '';
       try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
+      // 可見狀態實測讀回，不硬編碼：未開 libass 時 media_kit 初始化會把
+      // sub-visibility 設成 no，寫 yes 後讀回仍可能是 no。
+      try { vis = '${await platform.getProperty('sub-visibility')}'; } catch (_) {}
       if (mounted) setState(() => _actualState =
-        'sid=$sid 可見=yes 目前字幕軌=${cur.isEmpty ? '?' : cur}');
+        'sid=$sid 可見=${vis.isEmpty ? '?' : vis} 目前字幕軌=${cur.isEmpty ? '?' : cur}');
       final ok = sid == t.id && (cur.isEmpty || cur == t.id);
       _recordMpvAttempt(t, ok ? 'sid=$sid 已生效' : 'sid=$sid 未生效');
       return ok;
@@ -396,7 +428,8 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
   /// 把播放器核心的實際狀態讀回來寫進診斷 — 「有套用」不等於「真的生效」。
-  /// 讀到 sid=no 時，allowRetry=true 才考慮重試，且重試前先校驗：
+  /// 只有 sid == 本次預期軌 id 才算成功（見下方）；讀到 auto/no 或別的軌時，
+  /// allowRetry=true 才考慮重試，且重試前先校驗：
   /// 必須有上次試過的候選軌（_lastMpvTrack，非 null）、該軌仍在當前
   /// _subTracks 列表裡、且仍是本次選軌（_lastMpvSub / pending 一致），
   /// 否則直接收尾失敗——舊版在 fallthrough 只寫 _lastMpvSub 不寫
@@ -418,8 +451,11 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted) setState(() => _actualState = '狀態讀回失敗: $e');
       return;
     }
-    if (sid != 'no') {
-      // mpv 實際已選上（可能是晚生效或 mpv 自己按 default 選上）：認領成功。
+    // 只有 sid == 本次預期軌 id 才算成功：'auto' 表示 mpv 從未被寫入 sid，
+    // 'no' 表示未選軌，選上別的軌也不是本次選軌的成功——舊版 sid != 'no'
+    // 就認領，會把 auto 誤認成成功。
+    final expectedId = _lastMpvTrack?.id;
+    if (expectedId != null && sid == expectedId) {
       final adopted = _lastMpvSub;
       if (adopted != null && allowRetry) _onMpvSubApplied(adopted);
       return;
@@ -428,11 +464,11 @@ class _PlayerPageState extends State<PlayerPage> {
     final retrySub = _lastMpvSub;
     final retryTrack = _lastMpvTrack;
     if (retrySub == null || retryTrack == null) {
-      _finalizeMpvFailure(retrySub, '無可重試的候選軌');
+      await _finalizeMpvFailure(retrySub, '無可重試的候選軌');
       return;
     }
     if (_pendingMpvSub != null && _pendingMpvSub != retrySub) {
-      _finalizeMpvFailure(retrySub, '已換成其他字幕');
+      await _finalizeMpvFailure(retrySub, '已換成其他字幕');
       return;
     }
     if (!_subTracks.any((t) => t.id == retryTrack.id)) {
@@ -441,7 +477,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _lastMpvTrack = null;
     }
     if (_mpvAttemptCount >= _kMpvMaxAttempts) {
-      _finalizeMpvFailure(retrySub, '已達重試上限 ($_kMpvMaxAttempts 次)');
+      await _finalizeMpvFailure(retrySub, '已達重試上限 ($_kMpvMaxAttempts 次)');
       return;
     }
     _scheduleMpvRetry(retrySub, const Duration(milliseconds: 800));
@@ -523,8 +559,10 @@ class _PlayerPageState extends State<PlayerPage> {
           decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
           child: Text(['Tobey Player $kAppVersionLabel',
               '狀態: $_subDiag',
+              '路線: ${_isDirectPlay ? 'DirectPlay' : '轉碼/HLS'}',
               if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
               if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv',
+              if (_trackListRaw.isNotEmpty) '播放器 track-list: $_trackListRaw',
               if (_actualState.isNotEmpty) '實際狀態: $_actualState',
               if (_mpvError.isNotEmpty) '播放器錯誤: $_mpvError',
               if (_mpvAttempts.isNotEmpty) '選軌嘗試:\n$_mpvAttempts'].join('\n'),
@@ -571,6 +609,10 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('demuxer-max-bytes', '67108864');
     await platform.setProperty('demuxer-readahead-secs', '10');
     await platform.setProperty('network-timeout', '10');
+    // 雙保險：media_kit 未開 libass 時會把 sub-visibility 預設成 no，
+    // 開播前先顯式寫 yes（_forceMpvSub 裡寫的那次是選軌時才寫，開播前
+    // 這次保證 mpv 從起播起就允許顯示字幕）。
+    await platform.setProperty('sub-visibility', 'yes');
     final source = await PlaybackResolver(ctrl.active!).resolve(widget.item.id);
     if (mounted) setState(() {
       _embySubs = source.subtitleStreams; _mediaSourceId = source.mediaSourceId;
