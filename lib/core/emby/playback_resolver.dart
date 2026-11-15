@@ -24,7 +24,8 @@ class PlaybackResolver {
         'DeviceProfile': {
           'MaxStreamingBitrate': 140000000,
           'DirectPlayProfiles': [
-            {'Container': 'mp4,m4v,mkv,webm,mov,avi', 'Type': 'Video', 'VideoCodec': 'h264,hevc,av1,vp9', 'AudioCodec': 'aac,mp3,ac3,eac3,flac,opus'},
+            // 不限制音視頻編碼: mpv 全都能解, 避免 DTS/TrueHD 等被迫轉碼而丟掉 PGS 字幕
+            {'Container': 'mp4,m4v,mkv,webm,mov,avi,ts,m2ts,wmv,flv', 'Type': 'Video'},
           ],
           'TranscodingProfiles': [
             {'Container': 'ts', 'Type': 'Video', 'Protocol': 'hls', 'VideoCodec': 'h264', 'AudioCodec': 'aac', 'Context': 'Streaming', 'MaxAudioChannels': '6'},
@@ -39,7 +40,11 @@ class PlaybackResolver {
     final ms = (res.data['MediaSources'] as List).first as Map<String, dynamic>;
     final playSessionId = res.data['PlaySessionId'];
     final String url; final bool direct;
-    if (ms['SupportsDirectPlay'] == true) {
+    final hasSubs = ((ms['MediaStreams'] as List?) ?? [])
+      .any((s) => s is Map && s['Type'] == 'Subtitle');
+    // 有字幕時優先原檔直連: DirectStream(mp4) 與 HLS 轉碼都會丟掉 PGS 圖形字幕
+    if (ms['SupportsDirectPlay'] == true ||
+        (hasSubs && ms['Path'] != null && ms['Container'] != null)) {
       url = '${account.serverUrl}/Videos/$itemId/stream.${ms['Container']}?Static=true&MediaSourceId=${ms['Id']}&PlaySessionId=$playSessionId&api_key=${account.accessToken}';
       direct = true;
     } else if (ms['SupportsDirectStream'] == true) {
