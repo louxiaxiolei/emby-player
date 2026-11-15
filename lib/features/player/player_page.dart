@@ -314,9 +314,9 @@ class _PlayerPageState extends State<PlayerPage> {
       final bool ok;
       if (tracksEmpty) {
         // 直接探測：Dart 側沒有軌道可對，用 Emby 流序號 +1 當 mpv 全域軌號。
-        // 只傳 id 構造 SubtitleTrack：media_kit 1.1.x 的 title/language 是
-        // 具名參數，1.2.x 改成位置參數，只傳 id 兩版都能編譯。
-        final probe = SubtitleTrack('${s.index + 1}');
+        // media_kit 1.2.x 的 SubtitleTrack 要求 id/title/language 三個位置
+        // 參數，只傳 id 編譯失敗；title/language 取自 Emby 流信息。
+        final probe = SubtitleTrack('${s.index + 1}', s.title, s.language);
         _lastMpvTrack = probe;
         ok = await _forceMpvSub(probe);
       } else {
