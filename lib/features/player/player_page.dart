@@ -43,6 +43,18 @@ class _PlayerPageState extends State<PlayerPage> {
   int _mpvGeneration = 0;
   bool _mpvApplying = false;
   Timer? _mpvRetryTimer; // 唯一延遲重試定時器：可取消，成功/失敗收尾/換軌時取消
+  // 探測獨立計數：軌道清單未到（track-list 為空）時用 Emby index+1 直接
+  // 探測 sid，這時 sid 讀回只是屬性回顯、不是真的選中了軌道（真機假成功
+  // 的來源），所以探測不燒正式預算 _mpvAttemptCount、失敗不清 pending，
+  // 只以本計數有界等待（約 12 次 ×（300ms 驗證 + 800ms 重試間隔）≈ 13 秒），
+  // 逾時才收尾失敗；軌道到齊後由 tracks 監聽重置兩組計數，以完整預算
+  // 走匹配路徑。
+  static const int _kMpvMaxProbes = 12;
+  int _mpvProbeCount = 0;
+  // 已驗證套用成功的 mpv 字幕軌 id：_onMpvSubApplied 清 _lastMpvTrack
+  // 之前先捕獲，供 tracks 事件時自愈復查比對 sid（見 _recheckAppliedMpvSub）。
+  String? _appliedMpvTrackId;
+  bool _mpvRechecking = false; // 自愈復查單飛守衛
   String _trackListRaw = ''; // 直接讀回的 mpv track-list 原始值（診斷用，截斷顯示）
   String _lastMpvTrackIds = ''; // 上次 tracks 事件的軌道 id 集合簽名
   String _mpvAttempts = ''; // 每次選軌嘗試記錄（候選 id → 讀回 sid），供診斷區顯示
@@ -109,10 +121,22 @@ class _PlayerPageState extends State<PlayerPage> {
       final sig = t.subtitle.where((x) => x.id != 'no' && x.id != 'auto')
         .map((x) => x.id).join(',');
       final idsChanged = sig != _lastMpvTrackIds;
+      // 軌道集合從空變非空 = 新階段：正式預算與探測計數都歸零，pending
+      // 的補套用以完整預算走匹配路徑，不被探測階段的等待拖累。
+      final tracksArrived = _lastMpvTrackIds.isEmpty && sig.isNotEmpty;
       _lastMpvTrackIds = sig;
+      if (tracksArrived) {
+        _mpvAttemptCount = 0;
+        _mpvProbeCount = 0;
+      }
       final pending = _pendingMpvSub;
       if (pending != null && idsChanged && t.subtitle.isNotEmpty) {
         unawaited(_applyPendingMpvSub(pending));
+      }
+      // 自愈復查：沒有 pending、但已有套用成功的內嵌字幕時，軌道集合
+      // 變化可能意味著 mpv 把 sid 寫回了（套用未保住），讀回比對補套。
+      if (pending == null && idsChanged) {
+        unawaited(_recheckAppliedMpvSub());
       }
     });
     _player.stream.track.listen((t) { if (mounted) setState(() => _currentTrack = t); });
@@ -206,6 +230,8 @@ class _PlayerPageState extends State<PlayerPage> {
     // 新一次選軌：舊的異步重試鏈作廢（代際 +1、預算歸零、取消待定定時器）。
     _mpvGeneration++;
     _mpvAttemptCount = 0;
+    _mpvProbeCount = 0;
+    _appliedMpvTrackId = null; // 新選擇取代先前套用結果，自愈復查不再對舊軌比對
     _mpvAttempts = '';
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     // _activeEmbySub 只在驗證通過後才賦值: 選中意圖不等於實際生效,
@@ -264,7 +290,8 @@ class _PlayerPageState extends State<PlayerPage> {
     _mpvGeneration++;
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     _pendingMpvSub = null;
-    _lastMpvSub = null; _lastMpvTrack = null; _mpvAttemptCount = 0; _mpvAttempts = '';
+    _lastMpvSub = null; _lastMpvTrack = null; _mpvAttemptCount = 0; _mpvProbeCount = 0;
+    _appliedMpvTrackId = null; _mpvAttempts = '';
     setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
     _player.setSubtitleTrack(SubtitleTrack.no());
   }
@@ -278,9 +305,13 @@ class _PlayerPageState extends State<PlayerPage> {
   /// 延遲重試三路觸發源全部走這裡，不再各自直接調 _selectMatchingMpvSubtitle。
   /// - 軌道未到（_subTracks 空）：不再干等，直接探測——用 Emby index+1 構造
   ///   候選 sid（預設軌 #2 → sid=3）直接調 setSubtitleTrack 並讀回驗證，
-  ///   同時把 mpv 的 track-list 原始值讀回寫進診斷區；一次就能區分「流裡
-  ///   根本無軌（轉碼 HLS）」vs「Dart 軌道流沒送達」。探測計入總嘗試預算；
-  /// - 預算用完：直接收尾失敗，不再嘗試；
+  ///   同時把 mpv 的 track-list 原始值讀回寫進診斷區。但探測走獨立計數
+  ///   （_mpvProbeCount，上限 _kMpvMaxProbes）：track-list 為空時 sid 讀回
+  ///   只是屬性回顯、驗證必然不過（見 _forceMpvSub 的 cur 規則），探測
+  ///   失敗不清 pending、不走失敗收尾，只記錄並等下一次重試/軌道事件；
+  ///   探測逾時才以「播放器軌道未就緒」收尾失敗；
+  /// - 軌道已到：走匹配路徑，計入正式預算（_mpvAttemptCount，上限
+  ///   _kMpvMaxAttempts），預算用完直接收尾失敗，不再嘗試；
   /// - 失敗：由 _verifyMpvSub 讀回實際狀態，預算還有就約一次延遲重試，
   ///   否則收尾失敗。重試永遠是「延遲定時器觸發」，不遞歸、不立即重入。
   Future<bool> _tryApplyMpvSub(EmbySubtitleStream s) async {
@@ -301,14 +332,23 @@ class _PlayerPageState extends State<PlayerPage> {
         }
       } catch (_) {}
     }
-    if (_mpvAttemptCount >= _kMpvMaxAttempts) {
-      await _finalizeMpvFailure(s, tracksEmpty
-        ? '播放器軌道未到，直接探測已達上限'
-        : '已達重試上限 ($_kMpvMaxAttempts 次)');
+    if (tracksEmpty) {
+      // 探測逾時收尾：軌道持續不到（約 13 秒）才判失敗、清 pending 並
+      // 顯示診斷；在那之前探測失敗一律不清 pending、不走失敗收尾。
+      if (_mpvProbeCount >= _kMpvMaxProbes) {
+        await _finalizeMpvFailure(s, '播放器軌道未就緒（探測等待逾時）');
+        return false;
+      }
+    } else if (_mpvAttemptCount >= _kMpvMaxAttempts) {
+      await _finalizeMpvFailure(s, '已達重試上限 ($_kMpvMaxAttempts 次)');
       return false;
     }
     _mpvApplying = true;
-    _mpvAttemptCount++;
+    if (tracksEmpty) {
+      _mpvProbeCount++;
+    } else {
+      _mpvAttemptCount++;
+    }
     try {
       _lastMpvSub = s;
       final bool ok;
@@ -353,11 +393,53 @@ class _PlayerPageState extends State<PlayerPage> {
   void _onMpvSubApplied(EmbySubtitleStream s) {
     _mpvRetryTimer?.cancel(); _mpvRetryTimer = null;
     _pendingMpvSub = null;
+    // 清 _lastMpvTrack 之前先捕獲已套用的軌道 id：自愈復查靠它跟之後
+    // 讀回的 sid 比對（_lastMpvTrack 本身在這裡就被清掉，不能兼用）。
+    _appliedMpvTrackId = _lastMpvTrack?.id;
+    _mpvProbeCount = 0;
     _lastMpvSub = null; _lastMpvTrack = null;
     if (mounted) {
       setState(() { _activeEmbySub = s; _cues = const []; _subText = '';
         _subDiag = '已套用內嵌字幕: ${s.title}'; });
       _showSubBanner('字幕已開啟: ${s.title}');
+    }
+  }
+
+  /// 自愈復查（獨立輕量版，不走 _verifyMpvSub）：已套用成功的內嵌字幕，
+  /// 若 mpv 之後把 sid 寫回 no/auto（初始載入未保住、軌道清單變更等），
+  /// tracks 事件 idsChanged 時讀回 sid 與 _appliedMpvTrackId 比對，不符
+  /// 就重跑統一入口補套。不能用 _verifyMpvSub 做這件事：它依賴
+  /// _lastMpvTrack（成功後已清 null），會誤判「無可重試的候選軌」走
+  /// 失敗收尾，把好狀態拆掉。
+  Future<void> _recheckAppliedMpvSub() async {
+    if (_mpvRechecking) return;
+    final s = _activeEmbySub;
+    final appliedId = _appliedMpvTrackId;
+    if (s == null || appliedId == null) return;
+    if (_pendingMpvSub != null || _mpvApplying) return;
+    _mpvRechecking = true;
+    try {
+      final gen = _mpvGeneration;
+      String sid = '';
+      try {
+        final platform = _player.platform as dynamic;
+        sid = '${await platform.getProperty('sid')}';
+      } catch (_) { return; }
+      if (!mounted || gen != _mpvGeneration) return;
+      // 讀回期間選擇已變（換軌/清字幕/新套用）就不動。
+      if (_activeEmbySub != s || _appliedMpvTrackId != appliedId) return;
+      if (_pendingMpvSub != null || _mpvApplying) return;
+      if (sid == appliedId) return; // 仍生效，不動
+      // sid 已被寫回：重新記 pending 並走統一入口補套。這是外部變化
+      // 觸發的新階段，預算重置；仍有界——補套最終失敗會走失敗收尾、
+      // 清掉 _appliedMpvTrackId，復查不會無限重入。
+      _pendingMpvSub = s;
+      _lastMpvSub = s;
+      _mpvAttemptCount = 0;
+      _mpvProbeCount = 0;
+      await _tryApplyMpvSub(s);
+    } finally {
+      _mpvRechecking = false;
     }
   }
 
@@ -370,6 +452,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _mpvAttemptCount = _kMpvMaxAttempts; // 標記預算耗盡，遲到的定時器不再約重試
     if (s != null && _pendingMpvSub == s) _pendingMpvSub = null;
     _lastMpvSub = null; _lastMpvTrack = null;
+    _appliedMpvTrackId = null; // 已無套用中的內嵌字幕，自愈復查停用
     var sid = '', cur = '';
     try {
       final platform = _player.platform as dynamic;
@@ -389,7 +472,9 @@ class _PlayerPageState extends State<PlayerPage> {
   /// 記錄一次選軌嘗試（候選軌 id → 讀回結果），只留最近 4 條，供診斷區顯示。
   /// 真機上 sid 仍為 no 時，這裡能區分「選錯軌」「軌對但 mpv 不認」「軌根本沒到」。
   void _recordMpvAttempt(SubtitleTrack t, String result) {
-    final line = '試#$_mpvAttemptCount: 候選 ${t.id}'
+    // 編號 = 正式嘗試 + 探測次數（同一選擇內兩者不會同時增長：探測只在
+    // 軌道未到時跑，匹配只在軌道到齊後跑，且到齊時兩組計數都重置）。
+    final line = '試#${_mpvAttemptCount + _mpvProbeCount}: 候選 ${t.id}'
       '(${(t.language ?? '').isEmpty ? '?' : t.language}/${(t.title ?? '').isEmpty ? '?' : t.title}) → $result';
     final lines = (_mpvAttempts.isEmpty ? <String>[] : _mpvAttempts.split('\n'))
       ..add(line);
@@ -399,7 +484,9 @@ class _PlayerPageState extends State<PlayerPage> {
   /// 只留一路設定: await setSubtitleTrack, 不再與直寫 sid 並發 (兩路並發會互相覆蓋,
   /// 且任一路失敗都被 unawaited + catchError 吞掉, 呼叫方永遠以為成功).
   /// 等 300ms 後讀回 sid, 再設 sub-visibility=yes, 再讀回 sid,
-  /// 與 t.id 及 current-tracks/sub/id 交叉核對, 只有一致才算生效.
+  /// 與 t.id 及 current-tracks/sub/id 交叉核對：sid 與 cur 都等於 t.id
+  /// 才算生效。cur 為空表示 mpv 裡根本還沒有這條軌，sid 只是屬性回顯
+  /// （軌道未到時探測的假成功就是這樣來的），一律不算成功。
   Future<bool> _forceMpvSub(SubtitleTrack t) async {
     try {
       await _player.setSubtitleTrack(t);
@@ -419,8 +506,10 @@ class _PlayerPageState extends State<PlayerPage> {
       try { vis = '${await platform.getProperty('sub-visibility')}'; } catch (_) {}
       if (mounted) setState(() => _actualState =
         'sid=$sid 可見=${vis.isEmpty ? '?' : vis} 目前字幕軌=${cur.isEmpty ? '?' : cur}');
-      final ok = sid == t.id && (cur.isEmpty || cur == t.id);
-      _recordMpvAttempt(t, ok ? 'sid=$sid 已生效' : 'sid=$sid 未生效');
+      final ok = sid == t.id && cur == t.id;
+      // 嘗試記錄帶 cur：截圖能區分「sid 屬性回顯成功」與「真有軌道被選中」。
+      final curText = cur.isEmpty ? '?' : cur;
+      _recordMpvAttempt(t, ok ? 'sid=$sid cur=$curText 已生效' : 'sid=$sid cur=$curText 未生效');
       return ok;
     } catch (e) {
       _recordMpvAttempt(t, '狀態讀回拋錯: $e');
@@ -451,11 +540,13 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted) setState(() => _actualState = '狀態讀回失敗: $e');
       return;
     }
-    // 只有 sid == 本次預期軌 id 才算成功：'auto' 表示 mpv 從未被寫入 sid，
-    // 'no' 表示未選軌，選上別的軌也不是本次選軌的成功——舊版 sid != 'no'
-    // 就認領，會把 auto 誤認成成功。
+    // 只有 sid 與 cur（current-tracks/sub/id）都等於本次預期軌 id 才算
+    // 成功：'auto' 表示 mpv 從未被寫入 sid，'no' 表示未選軌，選上別的軌
+    // 也不是本次選軌的成功——舊版 sid != 'no' 就認領，會把 auto 誤認成
+    // 成功；cur 為空時 sid 只是屬性回顯（軌道根本還沒進 mpv），同樣不算
+    // 成功，否則會繞過 _forceMpvSub 的 cur 規則、重現探測假成功。
     final expectedId = _lastMpvTrack?.id;
-    if (expectedId != null && sid == expectedId) {
+    if (expectedId != null && sid == expectedId && cur == expectedId) {
       final adopted = _lastMpvSub;
       if (adopted != null && allowRetry) _onMpvSubApplied(adopted);
       return;
