@@ -86,7 +86,7 @@ class _PlayerPageState extends State<PlayerPage> {
         if (_selectMatchingMpvSubtitle(pending)) {
           _pendingMpvSub = null;
           setState(() { _cues = const []; _subText = '';
-            _subDiag = '已套用內嵌字幕: ${pending.title} (軌道就緒後對上)'; });
+            _subDiag = '正在驗證內嵌字幕: ${pending.title}'; });
           _showSubBanner('字幕已開啟: ${pending.title}');
         }
       }
@@ -216,7 +216,7 @@ class _PlayerPageState extends State<PlayerPage> {
           if (_selectMatchingMpvSubtitle(s)) {
             _pendingMpvSub = null; tm.cancel();
             setState(() { _cues = const []; _subText = '';
-              _subDiag = '已套用內嵌字幕: ${s.title}'; });
+              _subDiag = '正在驗證內嵌字幕: ${s.title}'; });
           } else if (tries >= 20) {
             tm.cancel();
             setState(() => _subDiag = '播放器沒有識別到任何字幕軌 — 目前很可能是轉碼/轉封裝播放, '
@@ -228,7 +228,7 @@ class _PlayerPageState extends State<PlayerPage> {
       ok = _selectMatchingMpvSubtitle(s);
     }
     if (ok) { if (mounted) setState(() { _cues = const []; _subText = '';
-      _subDiag = '改用播放器內嵌字幕軌顯示'; }); }
+      _subDiag = '正在驗證播放器內嵌字幕軌…'; }); }
     if (!ok && !silent && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_subDiag)));
     }
@@ -247,16 +247,30 @@ class _PlayerPageState extends State<PlayerPage> {
     unawaited(_applyMpvSubtitle(t, _subtitleRequestId));
   }
   Future<void> _applyMpvSubtitle(SubtitleTrack t, int requestId) async {
+    if (!mounted || requestId != _subtitleRequestId) return;
     try {
+      final platform = _player.platform as dynamic;
+      // 首先用 media_kit 選軌，然後驗證 mpv 的 sid，而非只相信 Future 成功。
       await _player.setSubtitleTrack(t);
       if (!mounted || requestId != _subtitleRequestId) return;
-      final platform = _player.platform as dynamic;
       await platform.setProperty('sub-visibility', 'yes');
+      var sid = '${await platform.getProperty('sid')}';
+      if (sid == 'no' || sid == '0' || sid.isEmpty) {
+        // 部分 iOS media_kit 版本不會把 track.id 正確寫入 mpv sid。
+        // 在第一次嘗試失敗時直接以 mpv 軌道 ID 重試一次。
+        await platform.setProperty('sid', t.id);
+        sid = '${await platform.getProperty('sid')}';
+      }
       if (!mounted || requestId != _subtitleRequestId) return;
       await _verifyMpvSub();
+      if (sid == 'no' || sid == '0' || sid.isEmpty) {
+        setState(() => _subDiag = '字幕選軌未生效: 要求 id=${t.id}, mpv sid=$sid; 請截圖回報');
+      } else {
+        setState(() => _subDiag = '字幕軌已啟用: 要求 id=${t.id}, mpv sid=$sid (請確認畫面)');
+      }
     } catch (e) {
       if (mounted && requestId == _subtitleRequestId) {
-        setState(() => _subDiag = '播放器選軌失敗: $e');
+        setState(() => _subDiag = '播放器選軌錯誤 (id=${t.id}): $e');
       }
     }
   }
@@ -267,7 +281,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final sid = await platform.getProperty('sid');
       final vis = await platform.getProperty('sub-visibility');
       var cur = '';
-      try { cur = await platform.getProperty('current-tracks/sub/id'); } catch (_) {}
+      try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
       if (mounted) setState(() => _actualState =
         'sid=$sid 可見=$vis 目前字幕軌=${cur.isEmpty ? '?' : cur}');
     } catch (e) {
