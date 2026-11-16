@@ -40,7 +40,8 @@ class _PlayerPageState extends State<PlayerPage> {
   String _subDiag = '字幕尚未載入'; // 診斷訊息: 顯示在字幕選單頂部, 失敗不再靜默
   String _embyInv = ''; // Emby 字幕流清單 (診斷用)
   String _mpvInv = '';  // mpv 實際軌道清單 (診斷用)
-  String _actualState = ''; // 播放器核心讀回的實際狀態 (診斷用, 與「意圖」分開顯示)
+  String _actualState = '';
+  String _nativeSubDiag = ''; // 播放器核心讀回的實際狀態 (診斷用, 與「意圖」分開顯示)
   String? _subBanner;   // 起播後短暫顯示的字幕狀態橫幅 (不用開選單也看得到結果)
   Timer? _bannerTimer;
   void _showSubBanner(String text) {
@@ -172,6 +173,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final requestId = ++_subtitleRequestId;
     _subRetry?.cancel();
     _pendingMpvSub = null;
+    _nativeSubDiag = '';
     if (!mounted) return;
     setState(() { _activeEmbySub = s; _cues = const []; _subText = ''; _subDiag = '下載中: ${s.title}…'; });
     if (s.isTextBased && _client != null && _mediaSourceId != null) {
@@ -250,24 +252,33 @@ class _PlayerPageState extends State<PlayerPage> {
     if (!mounted || requestId != _subtitleRequestId) return;
     try {
       final platform = _player.platform as dynamic;
-      // 首先用 media_kit 選軌，然後驗證 mpv 的 sid，而非只相信 Future 成功。
+      final before = '${await platform.getProperty('sid')}';
+      String count;
+      try { count = '${await platform.getProperty('track-list/count')}'; }
+      catch (e) { count = 'error: $e'; }
       await _player.setSubtitleTrack(t);
       if (!mounted || requestId != _subtitleRequestId) return;
       await platform.setProperty('sub-visibility', 'yes');
-      var sid = '${await platform.getProperty('sid')}';
-      if (sid == 'no' || sid == '0' || sid.isEmpty) {
-        // 部分 iOS media_kit 版本不會把 track.id 正確寫入 mpv sid。
-        // 在第一次嘗試失敗時直接以 mpv 軌道 ID 重試一次。
-        await platform.setProperty('sid', t.id);
-        sid = '${await platform.getProperty('sid')}';
+      final after = '${await platform.getProperty('sid')}';
+      String error = 'none';
+      if (after == 'no' || after == '0' || after.isEmpty) {
+        try { await platform.setProperty('sid', t.id); }
+        catch (e) { error = '$e'; }
       }
+      final immediate = '${await platform.getProperty('sid')}';
+      await Future<void>.delayed(const Duration(milliseconds: 450));
       if (!mounted || requestId != _subtitleRequestId) return;
+      final delayed = '${await platform.getProperty('sid')}';
       await _verifyMpvSub();
-      if (sid == 'no' || sid == '0' || sid.isEmpty) {
-        setState(() => _subDiag = '字幕選軌未生效: 要求 id=${t.id}, mpv sid=$sid; 請截圖回報');
-      } else {
-        setState(() => _subDiag = '字幕軌已啟用: 要求 id=${t.id}, mpv sid=$sid (請確認畫面)');
-      }
+      if (!mounted || requestId != _subtitleRequestId) return;
+      setState(() {
+        _nativeSubDiag = 'requested=${t.id} nativeTrackCount=$count '
+          'before=$before mediaKit=$after direct=$immediate '
+          'delayed=$delayed directError=$error';
+        _subDiag = delayed == 'no' || delayed == '0' || delayed.isEmpty
+          ? '字幕選軌未生效（請截圖原生診斷）'
+          : '字幕軌已選中 sid=$delayed（請確認畫面）';
+      });
     } catch (e) {
       if (mounted && requestId == _subtitleRequestId) {
         setState(() => _subDiag = '播放器選軌錯誤 (id=${t.id}): $e');
@@ -333,7 +344,8 @@ class _PlayerPageState extends State<PlayerPage> {
               '狀態: $_subDiag',
               if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
               if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv',
-              if (_actualState.isNotEmpty) '實際狀態: $_actualState'].join('\n'),
+              if (_actualState.isNotEmpty) '實際狀態: $_actualState',
+               if (_nativeSubDiag.isNotEmpty) '原生診斷: $_nativeSubDiag'].join('\n'),
             style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
           leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
