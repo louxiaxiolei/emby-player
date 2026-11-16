@@ -34,6 +34,7 @@ class _PlayerPageState extends State<PlayerPage> {
   EmbySubtitleStream? _pendingMpvSub; // 已選但等 mpv 軌道清單就緒才對軌的內嵌字幕
   String? _mediaSourceId;
   // 字幕自渲染 (不走 mpv 字幕渲染): 解析後的時間軸 + 當前應顯示的文字
+  int _subtitleRequestId = 0; // 防止快速切換字幕時舊下載結果覆蓋新選擇
   List<SubCue> _cues = const [];
   String _subText = '';
   String _subDiag = '字幕尚未載入'; // 診斷訊息: 顯示在字幕選單頂部, 失敗不再靜默
@@ -168,17 +169,23 @@ class _PlayerPageState extends State<PlayerPage> {
   /// (v1.0.6 網址直載、v1.0.7 SubtitleTrack.data 兩條 mpv 路徑真機都選了不顯示)。
   /// 圖形字幕 (PGS 等) 沒法文字化, 仍交回 mpv 內嵌軌; 內嵌文字軌下載失敗時也退回 mpv 軌。
   Future<void> _selectEmbySubtitle(EmbySubtitleStream s, {bool silent = false}) async {
-    setState(() { _activeEmbySub = s; _subDiag = '下載中: ${s.title}…'; });
+    final requestId = ++_subtitleRequestId;
+    _subRetry?.cancel();
+    _pendingMpvSub = null;
+    if (!mounted) return;
+    setState(() { _activeEmbySub = s; _cues = const []; _subText = ''; _subDiag = '下載中: ${s.title}…'; });
     if (s.isTextBased && _client != null && _mediaSourceId != null) {
       try {
         final cands = await _client!.fetchSubtitleCandidates(
           itemId: widget.item.id, mediaSourceId: _mediaSourceId!, stream: s);
+        if (!mounted || requestId != _subtitleRequestId) return;
         for (final c in cands) {
           final cues = parseSubtitles(c.text);
           if (cues.isNotEmpty) {
             _pendingMpvSub = null;
             await _player.setSubtitleTrack(SubtitleTrack.no()); // 關掉 mpv 字幕防雙重顯示
-            if (mounted) setState(() { _cues = cues; _subText = cueTextAt(cues, _pos);
+            if (!mounted || requestId != _subtitleRequestId) return;
+            setState(() { _cues = cues; _subText = cueTextAt(cues, _pos);
               _subDiag = '已載入 (${c.label}): 共 ${cues.length} 條'; });
             return;
           }
@@ -186,11 +193,13 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) setState(() =>
           _subDiag = '下載到內容但解析不出字幕 (${cands.map((c) => c.label).join(', ')})');
       } catch (e) {
-        if (mounted) setState(() => _subDiag = '下載失敗: $e');
+        if (!mounted || requestId != _subtitleRequestId) return;
+        setState(() => _subDiag = '下載失敗: $e');
       }
     } else if (mounted) {
       setState(() => _subDiag = '圖形字幕或缺少來源資訊, 改走播放器內嵌軌');
     }
+    if (!mounted || requestId != _subtitleRequestId) return;
     var ok = false;
     if (!s.isExternal || !s.isTextBased) {
       if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty) {
@@ -225,6 +234,8 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
   void _clearSubtitles() {
+    ++_subtitleRequestId;
+    _subRetry?.cancel();
     _pendingMpvSub = null;
     setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
     _player.setSubtitleTrack(SubtitleTrack.no());
@@ -327,7 +338,7 @@ class _PlayerPageState extends State<PlayerPage> {
               color: _activeEmbySub == null && _currentTrack?.subtitle == t ? AppTheme.accent2 : Colors.white38),
             title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
             subtitle: Text(t.language ?? '', style: const TextStyle(color: Colors.white38, fontSize: 12)),
-            onTap: () { setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
+            onTap: () { ++_subtitleRequestId; _subRetry?.cancel(); _pendingMpvSub = null; setState(() { _activeEmbySub = null; _cues = const []; _subText = ''; });
               _player.setSubtitleTrack(t); Navigator.pop(ctx); })),
           if (_subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty)
             const ListTile(title: Text('此影片沒有可用的字幕',
