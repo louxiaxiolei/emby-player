@@ -35,10 +35,15 @@ class _PlayerPageState extends State<PlayerPage> {
   // mpv 選軌驗證 / 重試狀態: 只有讀回 sid 才算生效, 失敗重試用
   // 單飛守衛 + 總預算 + 代際：同一時刻只有一條選軌鏈在跑；每個新選軌
   // （自動/手動/換軌/清字幕）代際 +1、預算歸零，舊鏈看到代際不符即退出；
-  // 總嘗試（含 _tryApplyMpvSub 每次完整三路）上限 3 次，用完清 pending、
+  // 總嘗試（含 _tryApplyMpvSub 每次完整三路）上限 6 次，用完清 pending、
   // 顯示失敗橫幅，不再保留 pending——舊邏輯失敗保留 pending、tracks
   // 事件每次都重入，是重試風暴的來源。
-  static const int _kMpvMaxAttempts = 3;
+  // 第五輪把上限從 3 提到 6、重試間隔拉到 2 秒（總窗口約 20 秒）：真機
+  // 第四輪 3 次嘗試全落在起播頭幾秒、讀回恆為 sid=no，而本地 mpv 0.37
+  // 同構實測同樣的寫法在播放穩定後立即生效，疑似頭幾秒的初始載入 /
+  // 續播 seek 窗口會吞掉 sid 寫入；拉長窗口讓補套能跨出這個窗口，
+  // 成功即停，不會變回第一輪的重試風暴（單飛 + 代際都還在）。
+  static const int _kMpvMaxAttempts = 6;
   int _mpvAttemptCount = 0;
   int _mpvGeneration = 0;
   bool _mpvApplying = false;
@@ -46,10 +51,10 @@ class _PlayerPageState extends State<PlayerPage> {
   // 探測獨立計數：軌道清單未到（track-list 為空）時用 Emby index+1 直接
   // 探測 sid，這時 sid 讀回只是屬性回顯、不是真的選中了軌道（真機假成功
   // 的來源），所以探測不燒正式預算 _mpvAttemptCount、失敗不清 pending，
-  // 只以本計數有界等待（約 12 次 ×（300ms 驗證 + 800ms 重試間隔）≈ 13 秒），
+  // 只以本計數有界等待（約 8 次 ×（300ms 驗證 + 2 秒重試間隔）≈ 18 秒），
   // 逾時才收尾失敗；軌道到齊後由 tracks 監聽重置兩組計數，以完整預算
   // 走匹配路徑。
-  static const int _kMpvMaxProbes = 12;
+  static const int _kMpvMaxProbes = 8;
   int _mpvProbeCount = 0;
   // 已驗證套用成功的 mpv 字幕軌 id：_onMpvSubApplied 清 _lastMpvTrack
   // 之前先捕獲，供 tracks 事件時自愈復查比對 sid（見 _recheckAppliedMpvSub）。
@@ -59,6 +64,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String _lastMpvTrackIds = ''; // 上次 tracks 事件的軌道 id 集合簽名
   String _mpvAttempts = ''; // 每次選軌嘗試記錄（候選 id → 讀回 sid），供診斷區顯示
   String _mpvError = ''; // 最近一次 mpv 錯誤（stream.error）
+  final List<String> _mpvLogLines = []; // mpv 日誌節選（選軌/字幕相關行 + warn/error），供診斷區顯示
   bool _isDirectPlay = false; // 本次播放是 DirectPlay 還是轉碼/HLS（診斷用）
   EmbySubtitleStream? _lastMpvSub;
   SubtitleTrack? _lastMpvTrack;
@@ -102,7 +108,11 @@ class _PlayerPageState extends State<PlayerPage> {
     // sub-visibility 設成 no（真機診斷：sid=auto、可見=no），PGS 內嵌軌就算
     // 選上也看不到，是獨立於選軌的第二重阻斷。
     _player = Player(configuration: const PlayerConfiguration(
-      libass: true, bufferSize: 32 * 1024 * 1024));
+      libass: true, bufferSize: 32 * 1024 * 1024,
+      // 第五輪：開 info 日誌並把選軌相關行抓進診斷區（見下方 stream.log
+      // 監聽）——真機 sid 寫不進去時，mpv 日誌會直接寫明它做了什麼
+      // 選軌、為什麼失敗，不再只靠 App 側讀回猜。
+      logLevel: MPVLogLevel.info));
     _vc = VideoController(_player);
     _player.stream.tracks.listen((t) {
       if (!mounted) return;
@@ -166,6 +176,20 @@ class _PlayerPageState extends State<PlayerPage> {
       if (msg.isEmpty) return;
       final route = _isDirectPlay ? 'DirectPlay' : '轉碼/HLS';
       if (mounted) setState(() => _mpvError = '$route: $msg');
+    });
+    // mpv 日誌節選：只留選軌/字幕相關行與 warn/error（info 級全量太吵），
+    // 不 setState（避免高頻日誌觸發重建），開字幕選單時直接讀本列表。
+    _player.stream.log.listen((log) {
+      final text = log.text.trim();
+      if (text.isEmpty) return;
+      final lower = text.toLowerCase();
+      final keep = log.level == 'error' || log.level == 'warn' ||
+        lower.contains('sub') || lower.contains('sid') ||
+        lower.contains('track') || lower.contains('pgs') ||
+        lower.contains('decode') || lower.contains('select');
+      if (!keep) return;
+      _mpvLogLines.add('[${log.level}/${log.prefix}] $text');
+      if (_mpvLogLines.length > 30) _mpvLogLines.removeAt(0);
     });
     _initPlayback();
     _recorder.isRecordingStream.listen((v) { if (mounted) setState(() => _recording = v); });
@@ -301,6 +325,21 @@ class _PlayerPageState extends State<PlayerPage> {
     await _tryApplyMpvSub(s);
   }
 
+  /// 讀回 mpv track-list 原始值寫進診斷區（截斷 600 字）。第五輪抽成
+  /// 共用方法：舊版只在「軌道未到」分支裡讀一次，開播早期讀到的 []
+  /// 就凍結在診斷區裡，軌道到齊後也不刷新，一直誤導判斷（第四輪截圖
+  /// 軌道明明有 5 條、track-list 還顯示 []）；現在選單打開時也會重讀。
+  Future<void> _refreshTrackListRaw() async {
+    try {
+      final platform = _player.platform as dynamic;
+      final raw = '${await platform.getProperty('track-list')}';
+      if (mounted) {
+        setState(() => _trackListRaw =
+          raw.length > 600 ? '${raw.substring(0, 600)}…' : raw);
+      }
+    } catch (_) {}
+  }
+
   /// 選軌唯一入口（單飛守衛 + 總預算 + 代際）：_initPlayback、tracks 監聽、
   /// 延遲重試三路觸發源全部走這裡，不再各自直接調 _selectMatchingMpvSubtitle。
   /// - 軌道未到（_subTracks 空）：不再干等，直接探測——用 Emby index+1 構造
@@ -323,14 +362,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final tracksEmpty =
       _subTracks.where((t) => t.id != 'no' && t.id != 'auto').isEmpty;
     if (tracksEmpty) {
-      try {
-        final platform = _player.platform as dynamic;
-        final raw = '${await platform.getProperty('track-list')}';
-        if (mounted) {
-          setState(() => _trackListRaw =
-            raw.length > 600 ? '${raw.substring(0, 600)}…' : raw);
-        }
-      } catch (_) {}
+      await _refreshTrackListRaw();
     }
     if (tracksEmpty) {
       // 探測逾時收尾：軌道持續不到（約 13 秒）才判失敗、清 pending 並
@@ -481,12 +513,13 @@ class _PlayerPageState extends State<PlayerPage> {
     _mpvAttempts = lines.length > 4 ? lines.sublist(lines.length - 4).join('\n') : lines.join('\n');
   }
   /// 套用 mpv 字幕軌並驗證是否真的生效 (可等待、可驗證, 不再吞錯誤).
-  /// 只留一路設定: await setSubtitleTrack, 不再與直寫 sid 並發 (兩路並發會互相覆蓋,
-  /// 且任一路失敗都被 unawaited + catchError 吞掉, 呼叫方永遠以為成功).
-  /// 等 300ms 後讀回 sid, 再設 sub-visibility=yes, 再讀回 sid,
-  /// 與 t.id 及 current-tracks/sub/id 交叉核對：sid 與 cur 都等於 t.id
-  /// 才算生效。cur 為空表示 mpv 裡根本還沒有這條軌，sid 只是屬性回顯
-  /// （軌道未到時探測的假成功就是這樣來的），一律不算成功。
+  /// 先 await setSubtitleTrack，等 300ms 後讀回 sid，與 t.id 及
+  /// current-tracks/sub/id 交叉核對：sid 與 cur 都等於 t.id 才算生效。
+  /// cur 為空表示 mpv 裡根本還沒有這條軌，sid 只是屬性回顯（軌道未到
+  /// 時探測的假成功就是這樣來的），一律不算成功。
+  /// 第五輪：setSubtitleTrack 讀回未生效時，串行補一槍平台直寫 sid 再
+  /// 驗一次（不是舊版的兩路並發——那會互相覆蓋且吞錯；這裡前一路已
+  /// 讀回確認失敗才補第二路，兩條路有一條通即可）。
   Future<bool> _forceMpvSub(SubtitleTrack t) async {
     try {
       await _player.setSubtitleTrack(t);
@@ -498,18 +531,34 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       final platform = _player.platform as dynamic;
       await platform.setProperty('sub-visibility', 'yes');
-      final sid = '${await platform.getProperty('sid')}';
-      var cur = '', vis = '';
-      try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
-      // 可見狀態實測讀回，不硬編碼：未開 libass 時 media_kit 初始化會把
-      // sub-visibility 設成 no，寫 yes 後讀回仍可能是 no。
-      try { vis = '${await platform.getProperty('sub-visibility')}'; } catch (_) {}
+      // 讀回 [sid, cur, vis]：vis 實測不硬編碼（未開 libass 時 media_kit
+      // 初始化會把 sub-visibility 設成 no，寫 yes 後讀回仍可能是 no）。
+      Future<List<String>> readState() async {
+        final sid = '${await platform.getProperty('sid')}';
+        var cur = '', vis = '';
+        try { cur = '${await platform.getProperty('current-tracks/sub/id')}'; } catch (_) {}
+        try { vis = '${await platform.getProperty('sub-visibility')}'; } catch (_) {}
+        return [sid, cur, vis];
+      }
+      var state = await readState();
+      var ok = state[0] == t.id && state[1] == t.id;
+      var via = '';
+      if (!ok && t.id != 'no' && t.id != 'auto') {
+        // 串行補槍：直寫 sid 後再讀回驗一次（見上方 doc 註解）。
+        try {
+          await platform.setProperty('sid', t.id);
+          via = ' +直寫sid';
+          await Future.delayed(const Duration(milliseconds: 300));
+          state = await readState();
+          ok = state[0] == t.id && state[1] == t.id;
+        } catch (_) {}
+      }
+      final sid = state[0], cur = state[1], vis = state[2];
       if (mounted) setState(() => _actualState =
         'sid=$sid 可見=${vis.isEmpty ? '?' : vis} 目前字幕軌=${cur.isEmpty ? '?' : cur}');
-      final ok = sid == t.id && cur == t.id;
       // 嘗試記錄帶 cur：截圖能區分「sid 屬性回顯成功」與「真有軌道被選中」。
       final curText = cur.isEmpty ? '?' : cur;
-      _recordMpvAttempt(t, ok ? 'sid=$sid cur=$curText 已生效' : 'sid=$sid cur=$curText 未生效');
+      _recordMpvAttempt(t, ok ? 'sid=$sid cur=$curText 已生效$via' : 'sid=$sid cur=$curText 未生效$via');
       return ok;
     } catch (e) {
       _recordMpvAttempt(t, '狀態讀回拋錯: $e');
@@ -571,7 +620,9 @@ class _PlayerPageState extends State<PlayerPage> {
       await _finalizeMpvFailure(retrySub, '已達重試上限 ($_kMpvMaxAttempts 次)');
       return;
     }
-    _scheduleMpvRetry(retrySub, const Duration(milliseconds: 800));
+    // 第五輪：重試間隔 800ms → 2 秒，配合預算 6 次把補套窗口拉到
+    // 約 20 秒，跨出起播初始載入窗口（見 _kMpvMaxAttempts 註解）。
+    _scheduleMpvRetry(retrySub, const Duration(seconds: 2));
   }
 
   /// 語言碼歸一化：ISO 639-2 的中文有 bibliographic 'chi' 與 terminologic
@@ -639,7 +690,9 @@ class _PlayerPageState extends State<PlayerPage> {
   void _showSubtitleSheet() {
     // 開選單當下再讀回一次播放器實際狀態 — 截圖裡的「實際狀態」永遠是最新值, 不受套用時機影響
     // 只讀：不觸發重試、不彈橫幅（舊版這裡 unawaited(_verifyMpvSub()) 會消耗重試預算甚至收尾失敗）。
+    // 第五輪：track-list 原始值也在開選單時重讀（舊版只有開播早期快照）。
     unawaited(_verifyMpvSub(allowRetry: false));
+    unawaited(_refreshTrackListRaw());
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
       builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
@@ -656,6 +709,7 @@ class _PlayerPageState extends State<PlayerPage> {
               if (_trackListRaw.isNotEmpty) '播放器 track-list: $_trackListRaw',
               if (_actualState.isNotEmpty) '實際狀態: $_actualState',
               if (_mpvError.isNotEmpty) '播放器錯誤: $_mpvError',
+              if (_mpvLogLines.isNotEmpty) '播放器日誌:\n${_mpvLogLines.join('\n')}',
               if (_mpvAttempts.isNotEmpty) '選軌嘗試:\n$_mpvAttempts'].join('\n'),
             style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
@@ -691,6 +745,22 @@ class _PlayerPageState extends State<PlayerPage> {
         const SizedBox(height: 8),
       ]))));
   }
+  /// 自動選軌的挑選規則（第五輪抽出：open 前預置 sid 與 open 後套用共用
+  /// 同一份，避免兩處規則漂移）：預設軌最優先（不分文字/圖形——片源
+  /// 預設常是 PGS 中文字幕，其他播放器就是這樣自動顯示的）；其次中文
+  /// 文字軌（走下載路徑）；再其次任意中文字幕（圖形型走 mpv 內嵌軌）。
+  EmbySubtitleStream? _pickAutoSubtitle(List<EmbySubtitleStream> allSubs) {
+    if (allSubs.isEmpty) return null;
+    const zh = {'chi', 'zho', 'chs', 'cht', 'zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese'};
+    bool isZh(EmbySubtitleStream s) =>
+      zh.contains((s.language ?? '').toLowerCase()) ||
+      s.title.contains('中') || s.title.contains('繁') || s.title.contains('簡') ||
+      s.title.toLowerCase().contains('cht') || s.title.toLowerCase().contains('chs');
+    final textSubs = allSubs.where((s) => s.isTextBased).toList();
+    return allSubs.where((s) => s.isDefault).firstOrNull ??
+      textSubs.where(isZh).firstOrNull ??
+      allSubs.where(isZh).firstOrNull;
+  }
   Future<void> _initPlayback() async {
     final ctrl = context.read<AccountController>();
     final platform = _player.platform as dynamic;
@@ -711,6 +781,24 @@ class _PlayerPageState extends State<PlayerPage> {
       _embyInv = source.subtitleStreams.map((s) =>
         '#${s.index} ${s.language ?? '?'} ${s.codec ?? ''}${s.isExternal ? ' 外掛' : ' 內嵌'}${s.isDefault ? ' 預設' : ''}').join(' | ');
     });
+    // 第五輪：自動挑中的是內嵌圖形字幕時，open 之前先把 sid 選項預置
+    // 好，讓 mpv 初始選軌直接選上。真機第四輪：起播後 setSubtitleTrack
+    // 寫 sid、300ms 讀回恆為 no（3 次全落在頭幾秒）；本地 mpv 0.37
+    // 同構實測同樣的寫法立即生效——疑似初始載入/續播 seek 窗口會吞掉
+    // 事後寫入，預置走的是另一條路（載入時就帶著選項做初始選軌）。
+    // 預置值 = 該流在「內嵌字幕」子集中的位置 +1：mpv 字幕軌按類型
+    // 編號 1..N、順序同容器流序（本地實測與真機 track-list 一致）。
+    // 起播後原有的套用/驗證照舊跑，預置只是多一條路；文字軌不預置
+    // （下載成功後它會自己關掉 mpv 字幕，預置反而多餘）。
+    final prePick = _pickAutoSubtitle(source.subtitleStreams);
+    if (prePick != null && !prePick.isExternal && !prePick.isTextBased) {
+      final embeddedSubs =
+        source.subtitleStreams.where((e) => !e.isExternal).toList();
+      final pos = embeddedSubs.indexWhere((e) => e.index == prePick.index);
+      if (pos >= 0) {
+        try { await platform.setProperty('sid', '${pos + 1}'); } catch (_) {}
+      }
+    }
     await _player.open(Media(source.url,
       start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
     // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
@@ -732,16 +820,7 @@ class _PlayerPageState extends State<PlayerPage> {
     });
     final allSubs = source.subtitleStreams;
     if (allSubs.isNotEmpty) {
-      const zh = {'chi', 'zho', 'chs', 'cht', 'zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese'};
-      bool isZh(EmbySubtitleStream s) =>
-        zh.contains((s.language ?? '').toLowerCase()) ||
-        s.title.contains('中') || s.title.contains('繁') || s.title.contains('簡') ||
-        s.title.toLowerCase().contains('cht') || s.title.toLowerCase().contains('chs');
-      // 預設軌最優先 (不分文字/圖形 — 他的片源預設常是 PGS 中文字幕, 其他播放器就是這樣自動顯示的);
-      // 其次中文字幕 (文字型優先下載路徑, 圖形型走 mpv 內嵌軌)
-      final pick = allSubs.where((s) => s.isDefault).firstOrNull ??
-        textSubs.where(isZh).firstOrNull ??
-        allSubs.where(isZh).firstOrNull;
+      final pick = _pickAutoSubtitle(allSubs);
       if (pick != null && mounted) {
         // 字幕驗證改後台觸發，不 await：成功/失敗由 _selectEmbySubtitle 各
         // 完成路徑自己顯示橫幅；_initPlayback 不再拿中間態 _subDiag 當
