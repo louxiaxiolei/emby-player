@@ -2,7 +2,7 @@ name: Build Tobey Player
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix/subtitle-selection-race ]
   workflow_dispatch:   # 也可以在 GitHub 頁面手動觸發
 
 jobs:
