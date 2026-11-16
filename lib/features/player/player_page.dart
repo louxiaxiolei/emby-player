@@ -241,17 +241,24 @@ class _PlayerPageState extends State<PlayerPage> {
     _player.setSubtitleTrack(SubtitleTrack.no());
   }
   /// 把 Emby 字幕流對應到 mpv 內嵌軌: 先按流序號對 id, 對不上按字幕軌順序對
-  /// 套用 mpv 字幕軌: 除了 media_kit 的 setSubtitleTrack, 再直接寫 mpv 的 sid 屬性
-  /// 並強制 sub-visibility=yes — 繞開任何上層狀態同步問題, 軌選了就必須顯示
+  /// 透過 media_kit 單一路徑選軌，避免同時寫入 sid 與非同步 setSubtitleTrack 競爭。
+  /// sid=no 的診斷會在完成選軌後讀回，不能把請求成功當作字幕已顯示。
   void _forceMpvSub(SubtitleTrack t) {
-    unawaited(_player.setSubtitleTrack(t));
+    unawaited(_applyMpvSubtitle(t, _subtitleRequestId));
+  }
+  Future<void> _applyMpvSubtitle(SubtitleTrack t, int requestId) async {
     try {
+      await _player.setSubtitleTrack(t);
+      if (!mounted || requestId != _subtitleRequestId) return;
       final platform = _player.platform as dynamic;
-      unawaited(platform.setProperty('sid', t.id).catchError((_) {}));
-      unawaited(platform.setProperty('sub-visibility', 'yes').catchError((_) {}));
-    } catch (_) {}
-    // 0.9 秒後把播放器核心的實際狀態讀回來寫進診斷 — 「有套用」不等於「真的生效」
-    Future.delayed(const Duration(milliseconds: 900), _verifyMpvSub);
+      await platform.setProperty('sub-visibility', 'yes');
+      if (!mounted || requestId != _subtitleRequestId) return;
+      await _verifyMpvSub();
+    } catch (e) {
+      if (mounted && requestId == _subtitleRequestId) {
+        setState(() => _subDiag = '播放器選軌失敗: $e');
+      }
+    }
   }
   Future<void> _verifyMpvSub() async {
     if (!mounted) return;
