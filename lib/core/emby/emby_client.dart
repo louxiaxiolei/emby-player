@@ -115,6 +115,34 @@ class EmbyClient {
     '${account.serverUrl}/Items/$itemId/Download?api_key=${account.accessToken}',
     savePath, onReceiveProgress: onProgress, cancelToken: cancelToken, options: _opts);
 
+  /// 字幕位元組解碼: 先認 BOM (UTF-8 / UTF-16LE / UTF-16BE), 其餘一律嚴格 UTF-8。
+  /// 嚴格模式解不開 (例如 GBK/Big5 的原始外掛字幕) 就回 null 跳過該候選。
+  /// 以前用 allowMalformed 硬解: 壞位元組全變 U+FFFD, 時間軸照樣解析過關,
+  /// 上屏就是滿屏方框 (亂碼), 還會擋住後面真正可用的候選。
+  String? _decodeSubtitleBytes(List<int> bytes) {
+    if (bytes.length >= 2) {
+      if (bytes[0] == 0xFF && bytes[1] == 0xFE) return _decodeUtf16(bytes.sublist(2), true);
+      if (bytes[0] == 0xFE && bytes[1] == 0xFF) return _decodeUtf16(bytes.sublist(2), false);
+    }
+    try {
+      var text = utf8.decode(bytes); // 嚴格模式: 壞位元組直接丟例外
+      if (text.startsWith('\uFEFF')) text = text.substring(1);
+      return text;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _decodeUtf16(List<int> bytes, bool littleEndian) {
+    final units = <int>[];
+    for (var i = 0; i + 1 < bytes.length; i += 2) {
+      units.add(littleEndian
+        ? (bytes[i] | (bytes[i + 1] << 8))
+        : ((bytes[i] << 8) | bytes[i + 1]));
+    }
+    return String.fromCharCodes(units);
+  }
+
   /// 抓一條字幕流的文字內容 (內嵌/外掛都走 Emby 的 Subtitles 端點, 伺服器端抽取)。
   /// 優先用 PlaybackInfo 給的 DeliveryUrl; 沒有時按 codec 組 Stream.{fmt} 端點。
   /// 回傳純文字 (SRT/ASS/VTT 原格式), 丟例外表示抓取失敗, 由呼叫端走備援路徑。
@@ -164,8 +192,8 @@ class EmbyClient {
           options: _opts.copyWith(responseType: ResponseType.bytes));
         final bytes = r.data ?? const <int>[];
         if (bytes.isEmpty) { errors.add('${c.label}: 空內容'); continue; }
-        var text = utf8.decode(bytes, allowMalformed: true);
-        if (text.startsWith('\uFEFF')) text = text.substring(1);
+        final text = _decodeSubtitleBytes(bytes);
+        if (text == null) { errors.add('${c.label}: 非 UTF-8 編碼, 已跳過'); continue; }
         ok.add((label: '${c.label} ${bytes.length}B', text: text));
       } catch (e) {
         errors.add('${c.label}: ${e.toString().split('\n').first}');
