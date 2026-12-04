@@ -933,17 +933,27 @@ class _PlayerPageState extends State<PlayerPage> {
         behavior: HitTestBehavior.opaque,
         onTap: _locked ? _pokeLockBtn : _toggleControls,
         child: Container(color: Colors.transparent))),
-      // 鎖定中: 點畫面叫出的解鎖鈕 (左側中央, 帶「解鎖」字樣, 不自動消失)
+      // 鎖定中: 點畫面叫出的解鎖鈕 (放在頂欄鎖定鈕的同一位置, 避開靈動島)
       if (_locked && _lockBtnVisible && !_recording)
-        Positioned(left: 14, top: 0, bottom: 0, child: Center(child:
-          Material(color: Colors.black54, shape: const CircleBorder(),
-            child: InkWell(customBorder: const CircleBorder(), onTap: _unlockScreen,
-              child: const Padding(padding: EdgeInsets.all(14), child: Column(
-                mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.lock, color: Colors.white, size: 24),
-                  SizedBox(height: 2),
-                  Text('解鎖', style: TextStyle(color: Colors.white, fontSize: 11)),
-                ])))))),
+        Positioned(top: 0, left: 0, right: 0, child: Container(
+          decoration: const BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [Colors.black87, Colors.transparent])),
+          child: SafeArea(child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 18),
+            child: Row(children: [
+              const Spacer(),
+              Material(color: Colors.black54, borderRadius: BorderRadius.circular(20),
+                child: InkWell(borderRadius: BorderRadius.circular(20), onTap: _unlockScreen,
+                  child: const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.lock, color: Colors.white, size: 18),
+                      SizedBox(width: 6),
+                      Text('解鎖', style: TextStyle(color: Colors.white, fontSize: 13)),
+                    ])))),
+              const SizedBox(width: 8),
+              const SizedBox(width: 40), // 錄製鈕的槽位留空, 解鎖鈕才對齊鎖定鈕
+            ]))))),
       if (_recording) Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onDoubleTap: _stopRecording,
