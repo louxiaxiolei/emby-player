@@ -93,10 +93,9 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _buffering = true;
   bool _controlsVisible = true;
   Timer? _hideTimer;
-  // 螢幕鎖定: 鎖定後隱藏全部控制, 點畫面不切換控制層, 只短暫顯示解鎖鈕
+  // 螢幕鎖定: 鎖定後隱藏全部控制, 點畫面不切換控制層, 只切換解鎖鈕顯示
   bool _locked = false;
   bool _lockBtnVisible = false;
-  Timer? _lockBtnTimer;
   int _lastPosBucket = -1;
   String _rate = '';
   Timer? _rateTimer;
@@ -233,17 +232,13 @@ class _PlayerPageState extends State<PlayerPage> {
     setState(() { _locked = true; _lockBtnVisible = false; _controlsVisible = false; });
   }
   void _unlockScreen() {
-    _lockBtnTimer?.cancel();
     setState(() { _locked = false; _lockBtnVisible = false; });
     _pokeControls();
   }
-  // 鎖定中點畫面: 只把解鎖鈕叫出來 3 秒, 不解鎖也不顯示控制層
+  // 鎖定中點畫面: 切換解鎖鈕顯示 (點一下出現, 再點空白處收起),
+  // 解鎖鈕出現後不自動消失, 等用戶點它解鎖
   void _pokeLockBtn() {
-    setState(() => _lockBtnVisible = true);
-    _lockBtnTimer?.cancel();
-    _lockBtnTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _locked) setState(() => _lockBtnVisible = false);
-    });
+    setState(() => _lockBtnVisible = !_lockBtnVisible);
   }
   String _fmt(Duration d) {
     final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
@@ -899,7 +894,6 @@ class _PlayerPageState extends State<PlayerPage> {
     _progressTimer?.cancel();
     _rateTimer?.cancel();
     _hideTimer?.cancel();
-    _lockBtnTimer?.cancel();
     _bannerTimer?.cancel();
     _mpvRetryTimer?.cancel();
     Duration pos = Duration.zero;
@@ -939,12 +933,17 @@ class _PlayerPageState extends State<PlayerPage> {
         behavior: HitTestBehavior.opaque,
         onTap: _locked ? _pokeLockBtn : _toggleControls,
         child: Container(color: Colors.transparent))),
-      // 鎖定中: 點畫面才短暫出現的解鎖鈕 (左側中央)
+      // 鎖定中: 點畫面叫出的解鎖鈕 (左側中央, 帶「解鎖」字樣, 不自動消失)
       if (_locked && _lockBtnVisible && !_recording)
         Positioned(left: 14, top: 0, bottom: 0, child: Center(child:
           Material(color: Colors.black54, shape: const CircleBorder(),
-            child: IconButton(icon: const Icon(Icons.lock, color: Colors.white, size: 22),
-              tooltip: '解除鎖定', onPressed: _unlockScreen)))),
+            child: InkWell(customBorder: const CircleBorder(), onTap: _unlockScreen,
+              child: const Padding(padding: EdgeInsets.all(14), child: Column(
+                mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.lock, color: Colors.white, size: 24),
+                  SizedBox(height: 2),
+                  Text('解鎖', style: TextStyle(color: Colors.white, fontSize: 11)),
+                ])))))),
       if (_recording) Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onDoubleTap: _stopRecording,
