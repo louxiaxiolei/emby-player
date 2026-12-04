@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'emby_models.dart';
+import 'subtitle_decoders.dart';
 
 /// Emby API 客戶端 — 對應官方 Emby Server REST API。
 /// 參考: https://dev.emby.media/reference/RestAPI.html
@@ -115,11 +116,18 @@ class EmbyClient {
     '${account.serverUrl}/Items/$itemId/Download?api_key=${account.accessToken}',
     savePath, onReceiveProgress: onProgress, cancelToken: cancelToken, options: _opts);
 
-  /// 字幕位元組解碼: 先認 BOM (UTF-8 / UTF-16LE / UTF-16BE), 其餘一律嚴格 UTF-8。
-  /// 嚴格模式解不開 (例如 GBK/Big5 的原始外掛字幕) 就回 null 跳過該候選。
-  /// 以前用 allowMalformed 硬解: 壞位元組全變 U+FFFD, 時間軸照樣解析過關,
-  /// 上屏就是滿屏方框 (亂碼), 還會擋住後面真正可用的候選。
-  String? _decodeSubtitleBytes(List<int> bytes) {
+  /// 字幕標題/語言的繁體線索: 繁/BIG5/cht → 傳統字幕多半是 Big5, 先驗它。
+  bool _preferBig5(EmbySubtitleStream s) {
+    final t = '${s.title} ${s.language ?? ''}';
+    return t.contains('繁') || t.toUpperCase().contains('BIG5') ||
+        (s.language ?? '').toLowerCase() == 'cht';
+  }
+
+  /// 字幕位元組解碼: 先認 BOM (UTF-8 / UTF-16LE / UTF-16BE), 再嚴格 UTF-8,
+  /// 再 GBK/Big5 查表解碼 (原始外掛/內嵌字幕常見)。全部不可信才回 null 跳過。
+  /// 以前用 allowMalformed 硬解 UTF-8: GBK/Big5 檔壞位元組全變 U+FFFD,
+  /// 時間軸照樣解析過關, 上屏就是滿屏方框 (亂碼), 還擋住後面真正可用的候選。
+  String? _decodeSubtitleBytes(List<int> bytes, {bool preferBig5 = false}) {
     if (bytes.length >= 2) {
       if (bytes[0] == 0xFF && bytes[1] == 0xFE) return _decodeUtf16(bytes.sublist(2), true);
       if (bytes[0] == 0xFE && bytes[1] == 0xFF) return _decodeUtf16(bytes.sublist(2), false);
@@ -129,7 +137,7 @@ class EmbyClient {
       if (text.startsWith('\uFEFF')) text = text.substring(1);
       return text;
     } catch (_) {
-      return null;
+      return decodeLegacyChinese(bytes, preferBig5: preferBig5);
     }
   }
 
@@ -192,8 +200,8 @@ class EmbyClient {
           options: _opts.copyWith(responseType: ResponseType.bytes));
         final bytes = r.data ?? const <int>[];
         if (bytes.isEmpty) { errors.add('${c.label}: 空內容'); continue; }
-        final text = _decodeSubtitleBytes(bytes);
-        if (text == null) { errors.add('${c.label}: 非 UTF-8 編碼, 已跳過'); continue; }
+        final text = _decodeSubtitleBytes(bytes, preferBig5: _preferBig5(stream));
+        if (text == null) { errors.add('${c.label}: 編碼無法辨識, 已跳過'); continue; }
         ok.add((label: '${c.label} ${bytes.length}B', text: text));
       } catch (e) {
         errors.add('${c.label}: ${e.toString().split('\n').first}');
