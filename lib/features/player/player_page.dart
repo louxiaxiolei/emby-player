@@ -93,6 +93,10 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _buffering = true;
   bool _controlsVisible = true;
   Timer? _hideTimer;
+  // 螢幕鎖定: 鎖定後隱藏全部控制, 點畫面不切換控制層, 只短暫顯示解鎖鈕
+  bool _locked = false;
+  bool _lockBtnVisible = false;
+  Timer? _lockBtnTimer;
   int _lastPosBucket = -1;
   String _rate = '';
   Timer? _rateTimer;
@@ -223,6 +227,23 @@ class _PlayerPageState extends State<PlayerPage> {
       _hideTimer?.cancel();
       setState(() => _controlsVisible = false);
     } else { _pokeControls(); }
+  }
+  void _lockScreen() {
+    _hideTimer?.cancel();
+    setState(() { _locked = true; _lockBtnVisible = false; _controlsVisible = false; });
+  }
+  void _unlockScreen() {
+    _lockBtnTimer?.cancel();
+    setState(() { _locked = false; _lockBtnVisible = false; });
+    _pokeControls();
+  }
+  // 鎖定中點畫面: 只把解鎖鈕叫出來 3 秒, 不解鎖也不顯示控制層
+  void _pokeLockBtn() {
+    setState(() => _lockBtnVisible = true);
+    _lockBtnTimer?.cancel();
+    _lockBtnTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _locked) setState(() => _lockBtnVisible = false);
+    });
   }
   String _fmt(Duration d) {
     final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
@@ -878,6 +899,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _progressTimer?.cancel();
     _rateTimer?.cancel();
     _hideTimer?.cancel();
+    _lockBtnTimer?.cancel();
     _bannerTimer?.cancel();
     _mpvRetryTimer?.cancel();
     Duration pos = Duration.zero;
@@ -896,7 +918,7 @@ class _PlayerPageState extends State<PlayerPage> {
       child: IconButton(icon: Icon(icon, color: Colors.white, size: size),
         tooltip: tip, onPressed: () { _pokeControls(); onTap(); }));
   @override Widget build(BuildContext context) {
-    final showUi = _controlsVisible && !_recording;
+    final showUi = _controlsVisible && !_recording && !_locked;
     return Scaffold(backgroundColor: Colors.black,
     body: Stack(children: [
       Center(child: Video(controller: _vc, controls: NoVideoControls)),
@@ -914,8 +936,15 @@ class _PlayerPageState extends State<PlayerPage> {
                 shadows: [Shadow(color: Colors.black, blurRadius: 4)])))))),
       // 點擊層: 單擊切換控制層顯示 (錄影中換成雙擊停止層)
       if (!_recording) Positioned.fill(child: GestureDetector(
-        behavior: HitTestBehavior.opaque, onTap: _toggleControls,
+        behavior: HitTestBehavior.opaque,
+        onTap: _locked ? _pokeLockBtn : _toggleControls,
         child: Container(color: Colors.transparent))),
+      // 鎖定中: 點畫面才短暫出現的解鎖鈕 (左側中央)
+      if (_locked && _lockBtnVisible && !_recording)
+        Positioned(left: 14, top: 0, bottom: 0, child: Center(child:
+          Material(color: Colors.black54, shape: const CircleBorder(),
+            child: IconButton(icon: const Icon(Icons.lock, color: Colors.white, size: 22),
+              tooltip: '解除鎖定', onPressed: _unlockScreen)))),
       if (_recording) Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onDoubleTap: _stopRecording,
@@ -959,6 +988,8 @@ class _PlayerPageState extends State<PlayerPage> {
               _circleBtn(Icons.audiotrack, '音軌', _showAudioSheet, size: 19),
               const SizedBox(width: 8),
               _circleBtn(Icons.subtitles, '字幕', _showSubtitleSheet, size: 19),
+              const SizedBox(width: 8),
+              _circleBtn(Icons.lock_open, '鎖定螢幕', _lockScreen, size: 19),
               const SizedBox(width: 8),
               FloatingActionButton.small(
                 heroTag: 'record', backgroundColor: Colors.white24,
