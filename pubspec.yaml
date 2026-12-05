@@ -27,6 +27,8 @@ dev_dependencies:
   flutter_lints: ^4.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/fonts/NotoSansCJK-Subset.otf   # libass 中文字型 (Noto Sans CJK SC 子集, GBK+Big5 全字集)
 
 dependency_overrides:
   # iOS 官方庫包預設抓精簡版 FFmpeg（-video-default），缺 pgssub 解碼器：
