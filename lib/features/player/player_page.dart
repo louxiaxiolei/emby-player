@@ -67,6 +67,9 @@ class _PlayerPageState extends State<PlayerPage> {
   String _mpvAttempts = ''; // 每次選軌嘗試記錄（候選 id → 讀回 sid），供診斷區顯示
   String _mpvError = ''; // 最近一次 mpv 錯誤（stream.error）
   final List<String> _mpvLogLines = []; // mpv 日誌節選（選軌/字幕相關行 + warn/error），供診斷區顯示
+  bool _seek403Seen = false; // 日誌裡出現過 seek 失敗 / HTTP 403（直鏈拒絕 Range 請求）
+  bool _streamFallbackTried = false; // 已用不可-seek 串流模式重開過（每片只試一次）
+  Timer? _fallbackTimer;
   bool _isDirectPlay = false; // 本次播放是 DirectPlay 還是轉碼/HLS（診斷用）
   EmbySubtitleStream? _lastMpvSub;
   SubtitleTrack? _lastMpvTrack;
@@ -193,6 +196,7 @@ class _PlayerPageState extends State<PlayerPage> {
         lower.contains('track') || lower.contains('pgs') ||
         lower.contains('decode') || lower.contains('select');
       if (!keep) return;
+      if (text.contains('Seek failed') || text.contains('403 Forbidden')) _seek403Seen = true;
       _mpvLogLines.add('[${log.level}/${log.prefix}] $text');
       if (_mpvLogLines.length > 30) _mpvLogLines.removeAt(0);
     });
@@ -788,6 +792,12 @@ class _PlayerPageState extends State<PlayerPage> {
     await platform.setProperty('demuxer-max-bytes', '268435456');
     await platform.setProperty('demuxer-readahead-secs', '30');
     await platform.setProperty('network-timeout', '10');
+    // mkv demuxer 要建 file cache 時用: 預設 cache 目錄在沙盒裡可能不可寫
+    // (日誌: Failed to create file cache), 明確指到 App 支援目錄。
+    try {
+      final sup = await getApplicationSupportDirectory();
+      await platform.setProperty('cache-dir', '${sup.path}/mpvcache');
+    } catch (_) {}
     // 內嵌文字軌走 libass 渲染: 內建 libmpv 的 fontconfig 找不到中文字形,
     // 中文字幕全變方框 (日誌刷 fontselect failed to find any fallback)。
     // 把 App 內附的 Noto Sans CJK 子集字型 (GBK+Big5 全字集) 寫到支援目錄指給 mpv。
@@ -834,6 +844,25 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     await _player.open(Media(source.url,
       start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
+    // 直鏈拒絕 seek 的退路: 有些片源 (網盤直鏈常見) 對 Range 請求回 403,
+    // MKV 讀不到尾部索引就一直黑屏 (日誌: Seek failed + 403 Forbidden)。
+    // 開播 8 秒後若已見這類錯誤且播放位置仍為 0, 自動以「不可 seek」模式
+    // 重開一次: demuxer 改順序讀取先出畫面, 已下載區段仍可 seek (seekable-cache)。
+    // 每片只試一次; 健康片源不會觸發 (沒有 403 就不動作)。
+    _fallbackTimer?.cancel();
+    _fallbackTimer = Timer(const Duration(seconds: 8), () async {
+      if (!mounted || _streamFallbackTried || !_seek403Seen) return;
+      if (_player.state.position > Duration.zero) return;
+      _streamFallbackTried = true;
+      try {
+        await platform.setProperty('force-seekable', 'no');
+        await platform.setProperty('demuxer-seekable-cache', 'yes');
+      } catch (_) {}
+      await _player.open(Media(source.url));
+      if (mounted) {
+        setState(() => _subDiag = '$_subDiag\n(原連結拒絕 seek/403, 已自動改串流模式重開)');
+      }
+    });
     // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
     // 其次第一條中文字幕; 只自動開文字型, 選不到就不強開
     final textSubs = source.subtitleStreams.where((s) => s.isTextBased).toList();
@@ -909,6 +938,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // 例外會讓後面的 _player.dispose() 沒執行到 → 返回後還在背景播放, 只能殺 App)。
     // 所有清理都只用 initState 存好的欄位, 並且先停播放器再做其他事。
     _progressTimer?.cancel();
+    _fallbackTimer?.cancel();
     _rateTimer?.cancel();
     _hideTimer?.cancel();
     _bannerTimer?.cancel();
