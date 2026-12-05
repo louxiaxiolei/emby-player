@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/app_info.dart';
@@ -783,9 +785,24 @@ class _PlayerPageState extends State<PlayerPage> {
     // mpv 屬性: 硬解優先、網路快取、快速 seek
     await platform.setProperty('hwdec', 'auto-safe');
     await platform.setProperty('cache', 'yes');
-    await platform.setProperty('demuxer-max-bytes', '67108864');
-    await platform.setProperty('demuxer-readahead-secs', '10');
+    await platform.setProperty('demuxer-max-bytes', '268435456');
+    await platform.setProperty('demuxer-readahead-secs', '30');
     await platform.setProperty('network-timeout', '10');
+    // 內嵌文字軌走 libass 渲染: 內建 libmpv 的 fontconfig 找不到中文字形,
+    // 中文字幕全變方框 (日誌刷 fontselect failed to find any fallback)。
+    // 把 App 內附的 Noto Sans CJK 子集字型 (GBK+Big5 全字集) 寫到支援目錄指給 mpv。
+    try {
+      final data = await rootBundle.load('assets/fonts/NotoSansCJK-Subset.otf');
+      final dir = await getApplicationSupportDirectory();
+      final fontFile = File('${dir.path}/fonts/NotoSansCJK-Subset.otf');
+      if (!await fontFile.exists() || await fontFile.length() != data.lengthInBytes) {
+        await fontFile.create(recursive: true);
+        await fontFile.writeAsBytes(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+      }
+      await platform.setProperty('sub-fonts-dir', fontFile.parent.path);
+      await platform.setProperty('sub-font', 'Noto Sans CJK SC');
+    } catch (_) {}
     // 雙保險：media_kit 未開 libass 時會把 sub-visibility 預設成 no，
     // 開播前先顯式寫 yes（_forceMpvSub 裡寫的那次是選軌時才寫，開播前
     // 這次保證 mpv 從起播起就允許顯示字幕）。
