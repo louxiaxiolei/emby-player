@@ -853,7 +853,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _streamFallbackTried = false;
     final openWatchStart = DateTime.now();
     _fallbackTimer?.cancel();
-    _fallbackTimer = Timer.periodic(const Duration(seconds: 2), () async {
+    _fallbackTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (!mounted || _streamFallbackTried) return;
       if (_player.state.position > Duration.zero) { _fallbackTimer?.cancel(); return; }
       if (!_seek403Seen) return;
