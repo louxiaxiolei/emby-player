@@ -197,7 +197,8 @@ class EmbyClient {
     for (final c in candidates) {
       try {
         final r = await _dio.get<List<int>>(c.url,
-          options: _opts.copyWith(responseType: ResponseType.bytes));
+          options: _opts.copyWith(responseType: ResponseType.bytes,
+            receiveTimeout: const Duration(seconds: 45)));
         final bytes = r.data ?? const <int>[];
         if (bytes.isEmpty) { errors.add('${c.label}: 空內容(HTTP ${r.statusCode})'); continue; }
         final text = _decodeSubtitleBytes(bytes, preferBig5: _preferBig5(stream));
