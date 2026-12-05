@@ -842,18 +842,24 @@ class _PlayerPageState extends State<PlayerPage> {
         try { await platform.setProperty('sid', '${pos + 1}'); } catch (_) {}
       }
     }
-    await _player.open(Media(source.url,
-      start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
     // 直鏈拒絕 seek 的退路: 有些片源 (網盤直鏈常見) 對 Range 請求回 403,
     // MKV 讀不到尾部索引就一直黑屏 (日誌: Seek failed + 403 Forbidden)。
-    // 開播 8 秒後若已見這類錯誤且播放位置仍為 0, 自動以「不可 seek」模式
-    // 重開一次: demuxer 改順序讀取先出畫面, 已下載區段仍可 seek (seekable-cache)。
-    // 每片只試一次; 健康片源不會觸發 (沒有 403 就不動作)。
+    // 看門狗必須在 open 之前就架好: open() 要等 demuxer 載入完才返回,
+    // 卡在索引 seek 時它遲遲不返回, 架在 open 之後的計時器根本跑不到。
+    // 每 2 秒查一次: 開播滿 10 秒、位置仍為 0、且日誌已見 seek/403,
+    // 就以「不可 seek」模式重開一次 (順序讀取先出畫面, 已下載區段仍可 seek)。
+    // 每片只試一次; 健康片源不會觸發 (沒 403 或位置已前進就不動作)。
+    _seek403Seen = false;
+    _streamFallbackTried = false;
+    final openWatchStart = DateTime.now();
     _fallbackTimer?.cancel();
-    _fallbackTimer = Timer(const Duration(seconds: 8), () async {
-      if (!mounted || _streamFallbackTried || !_seek403Seen) return;
-      if (_player.state.position > Duration.zero) return;
+    _fallbackTimer = Timer.periodic(const Duration(seconds: 2), () async {
+      if (!mounted || _streamFallbackTried) return;
+      if (_player.state.position > Duration.zero) { _fallbackTimer?.cancel(); return; }
+      if (!_seek403Seen) return;
+      if (DateTime.now().difference(openWatchStart) < const Duration(seconds: 10)) return;
       _streamFallbackTried = true;
+      _fallbackTimer?.cancel();
       try {
         await platform.setProperty('force-seekable', 'no');
         await platform.setProperty('demuxer-seekable-cache', 'yes');
@@ -863,6 +869,8 @@ class _PlayerPageState extends State<PlayerPage> {
         setState(() => _subDiag = '$_subDiag\n(原連結拒絕 seek/403, 已自動改串流模式重開)');
       }
     });
+    await _player.open(Media(source.url,
+      start: widget.item.resumePosition > Duration.zero ? widget.item.resumePosition : null));
     // 自動開字幕 (其他播放器看劇都有字幕的預期): 優先 Emby 標記的預設軌,
     // 其次第一條中文字幕; 只自動開文字型, 選不到就不強開
     final textSubs = source.subtitleStreams.where((s) => s.isTextBased).toList();
