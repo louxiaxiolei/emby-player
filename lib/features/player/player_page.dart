@@ -68,7 +68,8 @@ class _PlayerPageState extends State<PlayerPage> {
   String _mpvError = ''; // 最近一次 mpv 錯誤（stream.error）
   final List<String> _mpvLogLines = []; // mpv 日誌節選（選軌/字幕相關行 + warn/error），供診斷區顯示
   bool _seek403Seen = false; // 日誌裡出現過 seek 失敗 / HTTP 403（直鏈拒絕 Range 請求）
-  bool _streamFallbackTried = false; // 已用不可-seek 串流模式重開過（每片只試一次）
+  int _fallbackStage = 0; // 退路層級: 0 未觸發 / 1 已關 seek 串流重開 / 2 已改走 Emby 伺服器串流
+  String _fallbackStatus = ''; // 退路狀態（診斷區獨立一行, 不寫 _subDiag 以免被字幕狀態覆寫）
   Timer? _fallbackTimer;
   bool _isDirectPlay = false; // 本次播放是 DirectPlay 還是轉碼/HLS（診斷用）
   EmbySubtitleStream? _lastMpvSub;
@@ -726,6 +727,7 @@ class _PlayerPageState extends State<PlayerPage> {
           child: Text(['Tobey Player $kAppVersionLabel',
               '狀態: $_subDiag',
               '路線: ${_isDirectPlay ? 'DirectPlay' : '轉碼/HLS'}',
+              if (_fallbackStatus.isNotEmpty) '退路: $_fallbackStatus',
               if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
               if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv',
               if (_trackListRaw.isNotEmpty) '播放器 track-list: $_trackListRaw',
@@ -842,31 +844,56 @@ class _PlayerPageState extends State<PlayerPage> {
         try { await platform.setProperty('sid', '${pos + 1}'); } catch (_) {}
       }
     }
-    // 直鏈拒絕 seek 的退路: 有些片源 (網盤直鏈常見) 對 Range 請求回 403,
-    // MKV 讀不到尾部索引就一直黑屏 (日誌: Seek failed + 403 Forbidden)。
+    // 直鏈拒絕 seek 的退路（兩層）: 有些片源（網盤直鏈常見）對 Range 請求
+    // 回 403, MKV 讀不到尾部索引就一直黑屏（日誌: Seek failed + 403）。
     // 看門狗必須在 open 之前就架好: open() 要等 demuxer 載入完才返回,
     // 卡在索引 seek 時它遲遲不返回, 架在 open 之後的計時器根本跑不到。
-    // 每 2 秒查一次: 開播滿 10 秒、位置仍為 0、且日誌已見 seek/403,
-    // 就以「不可 seek」模式重開一次 (順序讀取先出畫面, 已下載區段仍可 seek)。
-    // 每片只試一次; 健康片源不會觸發 (沒 403 或位置已前進就不動作)。
+    // 第 1 層（滿 10 秒）: stream-lavf-o seekable=0 叫 ffmpeg 不要再 seek,
+    // 改順序讀取先出畫面（已下載區段靠 demuxer 快取 seek）。
+    // 第 2 層（滿 35 秒）: 改走 Emby 伺服器自己的靜態串流網址（伺服器代讀
+    // 原檔再供片, Range 由 Emby 處理）, 仍帶 seekable=0 防被轉址回直鏈。
+    // 狀態寫 _fallbackStatus（診斷區獨立一行）不寫 _subDiag — _subDiag 會
+    // 被 open 返回後的字幕狀態指派覆寫, 退路證據會消失（上一版的教訓）。
     _seek403Seen = false;
-    _streamFallbackTried = false;
+    _fallbackStage = 0;
     final openWatchStart = DateTime.now();
     _fallbackTimer?.cancel();
     _fallbackTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (!mounted || _streamFallbackTried) return;
-      if (_player.state.position > Duration.zero) { _fallbackTimer?.cancel(); return; }
+      if (!mounted) { _fallbackTimer?.cancel(); return; }
+      if (_player.state.position > Duration.zero) {
+        if (_fallbackStage > 0) {
+          setState(() => _fallbackStatus = '$_fallbackStatus; 位置已前進, 退路生效');
+        }
+        _fallbackTimer?.cancel();
+        return;
+      }
       if (!_seek403Seen) return;
-      if (DateTime.now().difference(openWatchStart) < const Duration(seconds: 10)) return;
-      _streamFallbackTried = true;
-      _fallbackTimer?.cancel();
-      try {
-        await platform.setProperty('force-seekable', 'no');
-        await platform.setProperty('demuxer-seekable-cache', 'yes');
-      } catch (_) {}
-      await _player.open(Media(source.url));
-      if (mounted) {
-        setState(() => _subDiag = '$_subDiag\n(原連結拒絕 seek/403, 已自動改串流模式重開)');
+      final elapsed = DateTime.now().difference(openWatchStart);
+      if (_fallbackStage == 0 && elapsed >= const Duration(seconds: 10)) {
+        _fallbackStage = 1;
+        try {
+          await platform.setProperty('stream-lavf-o', 'seekable=0');
+          await platform.setProperty('demuxer-seekable-cache', 'yes');
+        } catch (_) {}
+        if (mounted) setState(() => _fallbackStatus =
+          '第 1 層已觸發 (${elapsed.inSeconds}s): 關閉 seek, 串流模式重開');
+        await _player.open(Media(source.url));
+        return;
+      }
+      if (_fallbackStage == 1 && elapsed >= const Duration(seconds: 35)) {
+        _fallbackStage = 2;
+        _fallbackTimer?.cancel();
+        final acc = ctrl.client?.account;
+        if (acc != null && _mediaSourceId != null) {
+          final proxied = '${acc.serverUrl}/Videos/${widget.item.id}/stream.mkv'
+              '?Static=true&MediaSourceId=$_mediaSourceId&api_key=${acc.accessToken}';
+          if (mounted) setState(() => _fallbackStatus =
+            '$_fallbackStatus; 第 2 層已觸發 (${elapsed.inSeconds}s): 改走 Emby 伺服器串流重開');
+          await _player.open(Media(proxied));
+        } else if (mounted) {
+          setState(() => _fallbackStatus =
+            '$_fallbackStatus; 第 2 層無法執行: 缺少伺服器資訊');
+        }
       }
     });
     await _player.open(Media(source.url,
