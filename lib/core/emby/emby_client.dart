@@ -199,7 +199,7 @@ class EmbyClient {
         final r = await _dio.get<List<int>>(c.url,
           options: _opts.copyWith(responseType: ResponseType.bytes));
         final bytes = r.data ?? const <int>[];
-        if (bytes.isEmpty) { errors.add('${c.label}: 空內容'); continue; }
+        if (bytes.isEmpty) { errors.add('${c.label}: 空內容(HTTP ${r.statusCode})'); continue; }
         final text = _decodeSubtitleBytes(bytes, preferBig5: _preferBig5(stream));
         if (text == null) { errors.add('${c.label}: 編碼無法辨識, 已跳過'); continue; }
         ok.add((label: '${c.label} ${bytes.length}B', text: text));
