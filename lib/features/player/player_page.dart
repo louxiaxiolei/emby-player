@@ -716,33 +716,10 @@ class _PlayerPageState extends State<PlayerPage> {
     // 第五輪：track-list 原始值也在開選單時重讀（舊版只有開播早期快照）。
     unawaited(_verifyMpvSub(allowRetry: false));
     unawaited(_refreshTrackListRaw());
-    // 選單內容改成即時刷新（StatefulBuilder + 每 2 秒重建）: 舊版 builder 只在
-    // 開啟當下跑一次, 診斷區是開啟瞬間的快照 — 退路在開啟後才觸發的話截圖
-    // 永遠看不到, 還會被誤判成「沒觸發」（#71 實測的證據盲點）。
-    Timer? sheetTimer;
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setModalState) {
-        sheetTimer ??= Timer.periodic(const Duration(seconds: 2),
-          (_) { if (ctx.mounted) setModalState(() {}); });
-        return SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
-        // 診斷區: 目前字幕載入狀態 (下載路徑/條數/失敗原因), 出問題截圖這裡就知道卡在哪
-        Container(margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          padding: const EdgeInsets.all(10), width: double.infinity,
-          decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
-          child: Text(['Tobey Player $kAppVersionLabel',
-              '狀態: $_subDiag',
-              '路線: ${_isDirectPlay ? 'DirectPlay' : '轉碼/HLS'}',
-              if (_fallbackStatus.isNotEmpty) '退路: $_fallbackStatus',
-              if (_embyInv.isNotEmpty) 'Emby字幕流: $_embyInv',
-              if (_mpvInv.isNotEmpty) '播放器字幕軌: $_mpvInv',
-              if (_trackListRaw.isNotEmpty) '播放器 track-list: $_trackListRaw',
-              if (_actualState.isNotEmpty) '實際狀態: $_actualState',
-              if (_mpvError.isNotEmpty) '播放器錯誤: $_mpvError',
-              if (_mpvLogLines.isNotEmpty) '播放器日誌:\n${_mpvLogLines.join('\n')}',
-              if (_mpvAttempts.isNotEmpty) '選軌嘗試:\n$_mpvAttempts'].join('\n'),
-            style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.5))),
         ListTile(
           leading: Icon(_activeEmbySub == null && _currentTrack?.subtitle == SubtitleTrack.no()
             ? Icons.radio_button_checked : Icons.radio_button_unchecked,
@@ -774,8 +751,7 @@ class _PlayerPageState extends State<PlayerPage> {
               style: TextStyle(color: Colors.white54))),
         ],
         const SizedBox(height: 8),
-      ])));
-      })).whenComplete(() => sheetTimer?.cancel());
+      ]))));
   }
   /// 自動選軌的挑選規則（第五輪抽出：open 前預置 sid 與 open 後套用共用
   /// 同一份，避免兩處規則漂移）：預設軌最優先（不分文字/圖形——片源
