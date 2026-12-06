@@ -890,6 +890,15 @@ class _PlayerPageState extends State<PlayerPage> {
         try {
           await platform.setProperty('stream-lavf-o', 'seekable=0');
           await platform.setProperty('demuxer-seekable-cache', 'yes');
+          // 順序讀取時頻寬就是片源直鏈的上限 (常只有數百 KB/s), 預設的
+          // 邊播邊追很容易斷糧卡頓 (真機日誌: A/V desync)。退路模式改
+          // 「先存糧再播」: 緩衝不足就暫停等, 攢夠 15 秒量才繼續, 並把
+          // 預讀拉長到 60 秒 / 快取窗口 120 秒 — 用偶爾的轉圈換流暢。
+          await platform.setProperty('cache-pause', 'yes');
+          await platform.setProperty('cache-pause-initial', 'yes');
+          await platform.setProperty('cache-pause-wait', '15');
+          await platform.setProperty('demuxer-readahead-secs', '60');
+          await platform.setProperty('cache-secs', '120');
         } catch (_) {}
         if (mounted) setState(() => _fallbackStatus =
           '第 1 層已觸發 (${elapsed.inSeconds}s): 關閉 seek, 串流模式重開');
