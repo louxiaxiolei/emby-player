@@ -716,8 +716,15 @@ class _PlayerPageState extends State<PlayerPage> {
     // 第五輪：track-list 原始值也在開選單時重讀（舊版只有開播早期快照）。
     unawaited(_verifyMpvSub(allowRetry: false));
     unawaited(_refreshTrackListRaw());
+    // 選單內容改成即時刷新（StatefulBuilder + 每 2 秒重建）: 舊版 builder 只在
+    // 開啟當下跑一次, 診斷區是開啟瞬間的快照 — 退路在開啟後才觸發的話截圖
+    // 永遠看不到, 還會被誤判成「沒觸發」（#71 實測的證據盲點）。
+    Timer? sheetTimer;
     showModalBottomSheet(context: context, backgroundColor: AppTheme.surface,
-      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setModalState) {
+        sheetTimer ??= Timer.periodic(const Duration(seconds: 2),
+          (_) { if (ctx.mounted) setModalState(() {}); });
+        return SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         const Padding(padding: EdgeInsets.all(16), child: Text('字幕',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
         // 診斷區: 目前字幕載入狀態 (下載路徑/條數/失敗原因), 出問題截圖這裡就知道卡在哪
@@ -767,7 +774,8 @@ class _PlayerPageState extends State<PlayerPage> {
               style: TextStyle(color: Colors.white54))),
         ],
         const SizedBox(height: 8),
-      ]))));
+      ])));
+      })).whenComplete(() => sheetTimer?.cancel());
   }
   /// 自動選軌的挑選規則（第五輪抽出：open 前預置 sid 與 open 後套用共用
   /// 同一份，避免兩處規則漂移）：預設軌最優先（不分文字/圖形——片源
@@ -856,19 +864,27 @@ class _PlayerPageState extends State<PlayerPage> {
     // 被 open 返回後的字幕狀態指派覆寫, 退路證據會消失（上一版的教訓）。
     _seek403Seen = false;
     _fallbackStage = 0;
+    _fallbackStatus = '看門狗監控中（未觸發）';
     final openWatchStart = DateTime.now();
     _fallbackTimer?.cancel();
     _fallbackTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (!mounted) { _fallbackTimer?.cancel(); return; }
-      if (_player.state.position > Duration.zero) {
-        if (_fallbackStage > 0) {
-          setState(() => _fallbackStatus = '$_fallbackStatus; 位置已前進, 退路生效');
-        }
+      final pos = _player.state.position;
+      if (pos > Duration.zero) {
+        // 記錄實際位置再停: 若位置其實有前進只是沒出畫面, 截圖能看出來
+        final stageText = _fallbackStage > 0 ? '已觸發第 $_fallbackStage 層' : '未觸發';
+        setState(() => _fallbackStatus = '看門狗停止: 位置已前進至 $pos（退路$stageText）');
         _fallbackTimer?.cancel();
         return;
       }
-      if (!_seek403Seen) return;
+      // seek/403 證據雙保險: 旗標或日誌列表任一有就算（同源, 防其一失靈）
+      final seekSeen = _seek403Seen || _mpvLogLines.any((l) =>
+        l.contains('Seek failed') || l.contains('403 Forbidden'));
+      if (!seekSeen) return;
       final elapsed = DateTime.now().difference(openWatchStart);
+      if (_fallbackStage == 0 && _fallbackStatus == '看門狗監控中（未觸發）') {
+        setState(() => _fallbackStatus = '看門狗監控中（已見 seek/403, ${elapsed.inSeconds}s）');
+      }
       if (_fallbackStage == 0 && elapsed >= const Duration(seconds: 10)) {
         _fallbackStage = 1;
         try {
