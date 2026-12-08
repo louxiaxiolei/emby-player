@@ -832,7 +832,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // 回 403, MKV 讀不到尾部索引就一直黑屏（日誌: Seek failed + 403）。
     // 看門狗必須在 open 之前就架好: open() 要等 demuxer 載入完才返回,
     // 卡在索引 seek 時它遲遲不返回, 架在 open 之後的計時器根本跑不到。
-    // 第 1 層（滿 10 秒）: stream-lavf-o seekable=0 叫 ffmpeg 不要再 seek,
+    // 第 1 層（滿 5 秒）: stream-lavf-o seekable=0 叫 ffmpeg 不要再 seek,
     // 改順序讀取先出畫面（已下載區段靠 demuxer 快取 seek）。
     // 第 2 層（滿 35 秒）: 改走 Emby 伺服器自己的靜態串流網址（伺服器代讀
     // 原檔再供片, Range 由 Emby 處理）, 仍帶 seekable=0 防被轉址回直鏈。
@@ -861,18 +861,18 @@ class _PlayerPageState extends State<PlayerPage> {
       if (_fallbackStage == 0 && _fallbackStatus == '看門狗監控中（未觸發）') {
         setState(() => _fallbackStatus = '看門狗監控中（已見 seek/403, ${elapsed.inSeconds}s）');
       }
-      if (_fallbackStage == 0 && elapsed >= const Duration(seconds: 10)) {
+      if (_fallbackStage == 0 && elapsed >= const Duration(seconds: 5)) {
         _fallbackStage = 1;
         try {
           await platform.setProperty('stream-lavf-o', 'seekable=0');
           await platform.setProperty('demuxer-seekable-cache', 'yes');
           // 順序讀取時頻寬就是片源直鏈的上限 (常只有數百 KB/s), 預設的
           // 邊播邊追很容易斷糧卡頓 (真機日誌: A/V desync)。退路模式改
-          // 「先存糧再播」: 緩衝不足就暫停等, 攢夠 15 秒量才繼續, 並把
+          // 「先存糧再播」: 緩衝不足就暫停等, 攢夠 8 秒量才繼續, 並把
           // 預讀拉長到 60 秒 / 快取窗口 120 秒 — 用偶爾的轉圈換流暢。
           await platform.setProperty('cache-pause', 'yes');
           await platform.setProperty('cache-pause-initial', 'yes');
-          await platform.setProperty('cache-pause-wait', '15');
+          await platform.setProperty('cache-pause-wait', '8');
           await platform.setProperty('demuxer-readahead-secs', '60');
           await platform.setProperty('cache-secs', '120');
         } catch (_) {}
